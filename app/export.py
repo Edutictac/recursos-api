@@ -62,6 +62,8 @@ def _to_game(r: Resource) -> dict:
         game["tags"] = [str(t) for t in r.tags if t]
     if r.format == "flash":
         game["flash"] = True
+    if (r.metadata_json or {}).get("novedad"):
+        game["novedad"] = True
     return game
 
 
@@ -87,7 +89,13 @@ def export_catalog(
             if not (res.provider == "legacy" and res.source_url.startswith(LEGACY_JCLIC_PREFIX))
         ]
 
-    entries.sort(key=lambda t: (PROVIDER_PRIORITY.get(t[1].provider, 9), t[0]))
+    entries.sort(
+        key=lambda t: (
+            0 if (t[1].metadata_json or {}).get("novedad") else 1,
+            PROVIDER_PRIORITY.get(t[1].provider, 9),
+            t[0],
+        )
+    )
     games = [_to_game(res) for _, res in entries]
 
     out = Path(out_dir)
