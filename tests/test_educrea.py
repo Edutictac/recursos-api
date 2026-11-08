@@ -1,0 +1,106 @@
+"""EduCrea publication review, public CSP and catalogue indexing."""
+import io
+import json
+import zipfile
+
+import pytest
+from fastapi.testclient import TestClient
+
+from test_play_ingest import load_main
+
+ACTIVITY = "01234567-89ab-cdef-0123-456789abcdef"
+PUBLISHER = "synthetic-educrea-publisher"
+TOKEN = "synthetic-educrea-token"
+
+
+def package(title="Una activitat", html=None):
+    meta = {"format": "educrea-publication", "version": 1, "engine": "educrea-template-v1",
+            "title": title, "description": "Una activitat de prova.", "author": "Aula de prova",
+            "license": "CC BY-NC-SA 4.0", "language": "ca", "template": "bateria",
+            "subject": "Ciències", "educational_stage": "Primària"}
+    body = html or ('<!doctype html><html lang="ca"><head><meta charset="utf-8"><style>body{color:#123}</style></head>'
+                    '<body><main id="app"></main><script>document.querySelector("#app").textContent="Hola";</script>'
+                    '</body></html>')
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("banc.json", json.dumps(meta))
+        archive.writestr("index.html", body)
+    return out.getvalue()
+
+
+@pytest.fixture
+def api(tmp_path, monkeypatch):
+    monkeypatch.setenv("RECURSOS_EDUCREA_INGEST_TOKEN", TOKEN)
+    monkeypatch.setenv("RECURSOS_EDUCREA_REVIEW_TOKEN", "synthetic-review-token")
+    monkeypatch.setenv("EDUCREA_PUBLIC_BASE_URL", "http://testserver")
+    module = load_main(tmp_path, monkeypatch)
+    client = TestClient(module.app)
+    client.headers.update({"Authorization": f"Bearer {TOKEN}", "X-Educrea-Publisher": PUBLISHER})
+    return module, client
+
+
+def review(client, key, decision="approve", feedback=""):
+    return client.post(f"/api/internal/educrea/reviews/{key}",
+                       headers={"Authorization": "Bearer synthetic-review-token", "If-Match": '"1"'},
+                       json={"decision": decision, "feedback": feedback})
+
+
+def test_review_then_publish_and_withdraw(api):
+    module, client = api
+    route = f"/api/internal/educrea/activities/{ACTIVITY}"
+    draft = client.get(route).json()
+    assert draft["published"] is False and draft["status"] == "draft"
+    submitted = client.post(route, content=package(), headers={"If-Match": '"0"'})
+    assert submitted.status_code == 200, submitted.text
+    result = submitted.json()
+    key, revision = result["id"], result["revision"]
+    assert result["status"] == "pending" and result["published"] is False
+    assert client.get(f"/api/educrea/public/{key}/index.html").status_code == 404
+    pending = client.get("/api/internal/educrea/reviews", headers={"Authorization": "Bearer synthetic-review-token"}).json()
+    assert [item["id"] for item in pending["items"]] == [key]
+    approved = review(client, key)
+    assert approved.status_code == 200, approved.text
+    assert approved.json()["status"] == "approved" and approved.json()["published"] is True
+    public = client.get(f"/api/educrea/public/{key}/index.html")
+    assert public.status_code == 200 and "Hola" in public.text
+    assert "sandbox allow-scripts" in public.headers["Content-Security-Policy"]
+    assert "allow-same-origin" not in public.headers["Content-Security-Policy"]
+    assert client.get("/api/resources?provider=edutictac-educrea").json()["items"][0]["external_id"] == key
+
+    updated = client.post(route, content=package(title="Actualitzada"), headers={"If-Match": f'"{revision}"'})
+    assert updated.json()["status"] == "pending"
+    assert client.get(f"/api/educrea/public/{key}/index.html").status_code == 200
+    assert client.delete(route, headers={"If-Match": f'"{updated.json()["revision"]}"'}).status_code == 200
+    assert client.get(f"/api/educrea/public/{key}/index.html").status_code == 404
+    assert client.get("/api/resources?provider=edutictac-educrea").json()["items"] == []
+
+
+def test_return_keeps_previous_publication(api):
+    module, client = api
+    route = f"/api/internal/educrea/activities/{ACTIVITY}"
+    first = client.post(route, content=package(), headers={"If-Match": '"0"'}).json()
+    key = first["id"]
+    review(client, key)
+    second = client.post(route, content=package(title="Canvi"), headers={"If-Match": f'"{first["revision"]}"'}).json()
+    response = client.post(f"/api/internal/educrea/reviews/{key}",
+                           headers={"Authorization": "Bearer synthetic-review-token", "If-Match": f'"{second["revision"]}"'},
+                           json={"decision": "return", "feedback": "Cal revisar el títol"})
+    assert response.status_code == 200 and response.json()["status"] == "returned"
+    assert response.json()["published"] is True
+    assert client.get(f"/api/educrea/public/{key}/index.html").status_code == 200
+
+
+def test_rejects_external_resources_extra_files_and_bad_token(api):
+    module, client = api
+    route = f"/api/internal/educrea/activities/{ACTIVITY}"
+    external = '<!doctype html><html><head><script src="https://example.invalid/x.js"></script></head><body></body></html>'
+    assert client.post(route, content=package(html=external), headers={"If-Match": '"0"'}).status_code == 422
+    extra = io.BytesIO()
+    with zipfile.ZipFile(extra, "w") as archive:
+        archive.writestr("banc.json", json.dumps({"format": "educrea-publication", "version": 1}))
+        archive.writestr("index.html", "<!doctype html><html></html>")
+        archive.writestr("evil.js", "alert(1)")
+    assert client.post(route, content=extra.getvalue(), headers={"If-Match": '"0"'}).status_code == 422
+    bad = TestClient(module.app)
+    bad.headers.update({"Authorization": "Bearer wrong", "X-Educrea-Publisher": PUBLISHER})
+    assert bad.get(route).status_code == 401

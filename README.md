@@ -182,6 +182,23 @@ i registra la decisió en una transacció. `app/book_reviews.py` només accepta 
 identitat i l’aula verificades pel proxy de Commons. La quota inclou fitxers
 públics i privats. Proves addicionals: `pytest -q tests/test_book_reviews.py`.
 
+## Publicacions d’EduCrea
+
+`app/educrea.py` publica activitats interactives de plantilla d’EduCrea. El
+servidor d’EduCrea envia un ZIP amb `banc.json` i un `index.html` autocontingut
+(estils, scripts, dades, imatges i àudios ja incrustats); el Banc no accepta
+fitxers solts ni recursos externs. La publicació queda **pendent de revisió** i
+només es publica en aprovar-se. La URL pública és
+`/api/educrea/public/{id}/index.html` amb CSP `sandbox allow-scripts`, sense
+`allow-same-origin`; en aprovar-se també s’indexa com a `edutictac-educrea`.
+
+Variables: `RECURSOS_EDUCREA_INGEST_TOKEN` (ingesta des d’EduCrea),
+`RECURSOS_EDUCREA_REVIEW_TOKEN` (revisió; si falta, usa el d’ingesta) i
+`EDUCREA_PUBLIC_BASE_URL` (origen públic, per defecte `RECURSOS_APP_URL`).
+`RECURSOS_EDUCREA_INGEST_TOKEN` i el capçal `X-Educrea-Publisher` autentiquen
+l’autor; el navegador no crida aquests endpoints. Proves:
+`pytest -q tests/test_educrea.py`.
+
 ## Catàleg local i exportació interna
 
 Amb `EDUHOOT_LOCAL_CATALOG=1`, les activitats d’EduHoot es consulten al servei

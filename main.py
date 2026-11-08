@@ -51,6 +51,7 @@ from app.db import init_index_schema
 from app.httpclient import get_bytes, get_json_with_headers
 from app.models import Resource
 from app.books import Publications
+from app.educrea import EduCreaPublications
 from app.providers.eduhoot import EduHootProvider
 
 DB_PATH = os.environ.get("RECURSOS_DB", "/var/lib/recursos-api/recursos.db")
@@ -183,6 +184,13 @@ book_publications = Publications(get_conn,
     os.environ.get("LLIBRES_PUBLIC_BASE_URL", config.APP_BASE_URL),
     config.EDUTICTAC_ID_APP_TOKEN)
 app.include_router(book_publications.router())
+educrea_publications = EduCreaPublications(
+    get_conn,
+    os.environ.get("EDUCREA_PUBLIC_BASE_URL", config.APP_BASE_URL),
+    os.environ.get("RECURSOS_EDUCREA_INGEST_TOKEN", ""),
+    os.environ.get("RECURSOS_EDUCREA_REVIEW_TOKEN", ""),
+)
+app.include_router(educrea_publications.router())
 
 
 # --- Sesión firmada (cookie) ---
