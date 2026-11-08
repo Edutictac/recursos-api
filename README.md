@@ -201,6 +201,12 @@ des del panell del Banc (`/api/admin/educrea/reviews`, només amb sessió admin)
 llistat, previsualització aïllada, aprovar o retornar amb motiu. Proves:
 `pytest -q tests/test_educrea.py`.
 
+`GET /api/integrations/educrea/taxonomy` retorna les àrees i etapes canòniques
+del Banc perquè EduCrea les oferisca al formulari de publicació. En aprovar-se,
+`banc.json` aporta `subject` i `educational_stage`; el subject es normalitza a
+una àrea canònica i l’etapa es desa també a `educational_level` perquè els
+filtres del catàleg funcionen.
+
 ## Catàleg local i exportació interna
 
 Amb `EDUHOOT_LOCAL_CATALOG=1`, les activitats d’EduHoot es consulten al servei

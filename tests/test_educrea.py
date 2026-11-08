@@ -17,7 +17,7 @@ def package(title="Una activitat", html=None):
     meta = {"format": "educrea-publication", "version": 1, "engine": "educrea-template-v1",
             "title": title, "description": "Una activitat de prova.", "author": "Aula de prova",
             "license": "CC BY-NC-SA 4.0", "language": "ca", "template": "bateria",
-            "subject": "Ciències", "educational_stage": "Primària"}
+            "subject": "Musica", "educational_stage": "Primaria"}
     body = html or ('<!doctype html><html lang="ca"><head><meta charset="utf-8"><style>body{color:#123}</style></head>'
                     '<body><main id="app"></main><script>document.querySelector("#app").textContent="Hola";</script>'
                     '</body></html>')
@@ -66,6 +66,9 @@ def test_review_then_publish_and_withdraw(api):
     assert "sandbox allow-scripts" in public.headers["Content-Security-Policy"]
     assert "allow-same-origin" not in public.headers["Content-Security-Policy"]
     assert client.get("/api/resources?provider=edutictac-educrea").json()["items"][0]["external_id"] == key
+    indexed = client.get("/api/resources?provider=edutictac-educrea").json()["items"][0]
+    assert indexed["subject"] == "Musica" and indexed["educational_stage"] == "Primaria"
+    assert indexed["educational_level"] == ["Primaria"]
 
     updated = client.post(route, content=package(title="Actualitzada"), headers={"If-Match": f'"{revision}"'})
     assert updated.json()["status"] == "pending"
@@ -73,6 +76,12 @@ def test_review_then_publish_and_withdraw(api):
     assert client.delete(route, headers={"If-Match": f'"{updated.json()["revision"]}"'}).status_code == 200
     assert client.get(f"/api/educrea/public/{key}/index.html").status_code == 404
     assert client.get("/api/resources?provider=edutictac-educrea").json()["items"] == []
+
+
+def test_taxonomy_endpoint_returns_canonical_areas_and_stages(api):
+    module, client = api
+    data = client.get("/api/integrations/educrea/taxonomy").json()
+    assert "Musica" in data["areas"] and data["stages"] == ["Infantil", "Primaria", "Secundaria"]
 
 
 def test_return_keeps_previous_publication(api):

@@ -20,6 +20,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from starlette.concurrency import run_in_threadpool
 
 from .models import Resource
+from .taxonomy import AREAS, STAGES, normalize_tag
 
 PROVIDER = "edutictac-educrea"
 MAX_UPLOAD = 12 * 1024 * 1024
@@ -33,6 +34,18 @@ CSP = ("sandbox allow-scripts; default-src 'none'; style-src 'unsafe-inline'; "
        "script-src 'unsafe-inline'; img-src data:; media-src data:; font-src data:; "
        "base-uri 'none'; form-action 'none'; frame-ancestors *")
 EXTERNAL_TAG = re.compile(r"<(?:script|link|img|audio|video|source|iframe)\b[^>]*(?:src|href)\s*=\s*[\"'](?!data:)[^\"']+", re.I)
+
+_AREA_BY_KEY = {normalize_tag(area): area for area in AREAS}
+_STAGE_BY_KEY = {normalize_tag(stage): stage for stage in STAGES}
+
+
+def canonical_area(value):
+    key = normalize_tag(value or "")
+    return _AREA_BY_KEY.get(key, "Diversas áreas") if key else "General"
+
+
+def canonical_stage(value):
+    return _STAGE_BY_KEY.get(normalize_tag(value or ""), "")
 
 
 def fail(code="invalid_publication", status=422):
@@ -99,8 +112,8 @@ def compile_publication(raw):
     clean = {
         "title": title, "description": description, "author": author,
         "license": license_text, "language": language, "template": template,
-        "subject": text(metadata, "subject", 120),
-        "educational_stage": text(metadata, "educational_stage", 120),
+        "subject": canonical_area(text(metadata, "subject", 120)),
+        "educational_stage": canonical_stage(text(metadata, "educational_stage", 120)),
     }
     return clean, html.encode("utf-8")
 
@@ -207,6 +220,7 @@ class EduCreaPublications:
             fail()
         now = datetime.now(timezone.utc).isoformat()
         revision = row["revision"]
+        stage = metadata.get("educational_stage", "")
         db.execute("""UPDATE educrea_activities SET status='approved',html=?,pending_html=NULL,
           approved_revision=?,updated_at=?,reviewed_by=?,feedback='' WHERE id=?""",
                    (html, revision, now, "admin", row["id"]))
@@ -215,8 +229,8 @@ class EduCreaPublications:
             provider=PROVIDER, external_id=row["id"], title=metadata["title"],
             description=metadata["description"], author=metadata["author"],
             license=metadata["license"], license_known=True, language=[metadata["language"]],
-            resource_type="interactive", format="educrea", subject=metadata.get("subject", ""),
-            educational_stage=metadata.get("educational_stage", ""),
+            resource_type="interactive", format="educrea", subject=metadata.get("subject", "General"),
+            educational_stage=stage, educational_level=[stage] if stage else [],
             play_url=url, source_url=url,
             metadata_json={"template": metadata["template"], "revision": revision},
             indexed_at=now, last_synced_at=now,
@@ -265,6 +279,11 @@ class EduCreaPublications:
 
     def router(self):
         router = APIRouter()
+
+        @router.get("/api/integrations/educrea/taxonomy")
+        def taxonomy(request: Request):
+            self.token(request)
+            return {"areas": AREAS, "stages": STAGES}
 
         @router.get("/api/integrations/educrea/activities/{activity_id}")
         def state(activity_id: str, request: Request):
