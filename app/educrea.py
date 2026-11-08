@@ -245,6 +245,24 @@ class EduCreaPublications:
                            (feedback.strip(), datetime.now(timezone.utc).isoformat(), key))
             return self.result(self.row(db, key))
 
+    def admin_list(self, status="pending"):
+        if status not in ("pending", "approved", "returned", "cancelled"):
+            fail()
+        with self.connect() as db:
+            rows = db.execute("SELECT * FROM educrea_activities WHERE status=? ORDER BY updated_at DESC,id LIMIT 100", (status,)).fetchall()
+        return {"items": [self.result(row) for row in rows]}
+
+    def admin_decide(self, key, expected, decision, feedback=""):
+        return self.decide(key, expected, decision, feedback)
+
+    def preview(self, key):
+        with self.connect() as db:
+            row = self.row(db, key)
+            body = row["pending_html"] or row["html"]
+        if not body:
+            fail("not_found", 404)
+        return body
+
     def router(self):
         router = APIRouter()
 
@@ -272,11 +290,7 @@ class EduCreaPublications:
         @router.get("/api/internal/educrea/reviews")
         def reviews(request: Request, status: str = "pending"):
             self.token(request, admin=True)
-            if status not in ("pending", "approved", "returned", "cancelled"):
-                fail()
-            with self.connect() as db:
-                rows = db.execute("SELECT * FROM educrea_activities WHERE status=? ORDER BY updated_at DESC,id LIMIT 100", (status,)).fetchall()
-            return {"items": [self.result(row) for row in rows]}
+            return self.admin_list(status)
 
         @router.post("/api/internal/educrea/reviews/{key}")
         async def decision(key: str, request: Request):

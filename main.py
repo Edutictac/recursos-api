@@ -51,7 +51,7 @@ from app.db import init_index_schema
 from app.httpclient import get_bytes, get_json_with_headers
 from app.models import Resource
 from app.books import Publications
-from app.educrea import EduCreaPublications
+from app.educrea import CSP, EduCreaPublications
 from app.providers.eduhoot import EduHootProvider
 
 DB_PATH = os.environ.get("RECURSOS_DB", "/var/lib/recursos-api/recursos.db")
@@ -1184,6 +1184,42 @@ def admin_sources(request: Request) -> dict:
             for p in sorted(counts)
         ]
     }
+
+
+@app.get("/api/admin/educrea/reviews")
+def admin_educrea_reviews(request: Request, status: str = "pending") -> dict:
+    _, admin = get_session(request)
+    if not admin:
+        raise HTTPException(status_code=403, detail="admin required")
+    return educrea_publications.admin_list(status)
+
+
+@app.get("/api/admin/educrea/reviews/{key}/preview")
+def admin_educrea_preview(key: str, request: Request) -> Response:
+    _, admin = get_session(request)
+    if not admin:
+        raise HTTPException(status_code=403, detail="admin required")
+    return Response(educrea_publications.preview(key), media_type="text/html; charset=utf-8", headers={
+        "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "no-referrer", "Content-Security-Policy": CSP,
+        "Cross-Origin-Resource-Policy": "same-origin",
+    })
+
+
+@app.post("/api/admin/educrea/reviews/{key}")
+async def admin_educrea_decision(key: str, request: Request) -> dict:
+    _, admin = get_session(request)
+    if not admin:
+        raise HTTPException(status_code=403, detail="admin required")
+    try:
+        data = await request.json()
+        if not isinstance(data, dict):
+            raise ValueError
+    except (ValueError, TypeError):
+        raise HTTPException(status_code=422, detail="invalid review") from None
+    return educrea_publications.admin_decide(key, request.headers.get("if-match"),
+                                              data.get("decision"), data.get("feedback", ""))
+
 
 
 # --- OIDC (Authentik / EduTicTac Commons) ---

@@ -104,3 +104,23 @@ def test_rejects_external_resources_extra_files_and_bad_token(api):
     bad = TestClient(module.app)
     bad.headers.update({"Authorization": "Bearer wrong", "X-Educrea-Publisher": PUBLISHER})
     assert bad.get(route).status_code == 401
+
+
+def test_admin_session_lists_previews_and_approves_without_internal_token(api):
+    module, client = api
+    submitted = client.post(f"/api/internal/educrea/activities/{ACTIVITY}", content=package(),
+                            headers={"If-Match": '"0"'}).json()
+    admin = TestClient(module.app)
+    admin.cookies.set(module.SESSION_COOKIE, module.make_session("admin", True))
+    listing = admin.get("/api/admin/educrea/reviews")
+    assert listing.status_code == 200
+    item = listing.json()["items"][0]
+    assert item["id"] == submitted["id"]
+    preview = admin.get(f"/api/admin/educrea/reviews/{item['id']}/preview")
+    assert preview.status_code == 200 and "Hola" in preview.text
+    decision = admin.post(f"/api/admin/educrea/reviews/{item['id']}",
+                          headers={"If-Match": f'"{item["revision"]}"'},
+                          json={"decision": "approve", "feedback": ""})
+    assert decision.status_code == 200 and decision.json()["status"] == "approved"
+    anonymous = TestClient(module.app)
+    assert anonymous.get("/api/admin/educrea/reviews").status_code == 403

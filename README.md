@@ -196,7 +196,9 @@ Variables: `RECURSOS_EDUCREA_INGEST_TOKEN` (ingesta des d’EduCrea),
 `RECURSOS_EDUCREA_REVIEW_TOKEN` (revisió; si falta, usa el d’ingesta) i
 `EDUCREA_PUBLIC_BASE_URL` (origen públic, per defecte `RECURSOS_APP_URL`).
 `RECURSOS_EDUCREA_INGEST_TOKEN` i el capçal `X-Educrea-Publisher` autentiquen
-l’autor; el navegador no crida aquests endpoints. Proves:
+l’autor; el navegador no crida aquests endpoints. L’administració pot revisar
+des del panell del Banc (`/api/admin/educrea/reviews`, només amb sessió admin):
+llistat, previsualització aïllada, aprovar o retornar amb motiu. Proves:
 `pytest -q tests/test_educrea.py`.
 
 ## Catàleg local i exportació interna
