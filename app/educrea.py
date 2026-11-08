@@ -266,14 +266,14 @@ class EduCreaPublications:
     def router(self):
         router = APIRouter()
 
-        @router.get("/api/internal/educrea/activities/{activity_id}")
+        @router.get("/api/integrations/educrea/activities/{activity_id}")
         def state(activity_id: str, request: Request):
             key = self.key(self.token(request), activity_id)
             with self.connect() as db:
                 row = db.execute("SELECT * FROM educrea_activities WHERE id=?", (key,)).fetchone()
             return self.result(row) if row else {"id": key, "revision": 0, "status": "draft", "published": False}
 
-        @router.post("/api/internal/educrea/activities/{activity_id}")
+        @router.post("/api/integrations/educrea/activities/{activity_id}")
         async def submit(activity_id: str, request: Request):
             actor = self.token(request)
             raw = bytearray()
@@ -283,7 +283,7 @@ class EduCreaPublications:
                 raw.extend(chunk)
             return await run_in_threadpool(self.submit, actor, activity_id, bytes(raw), request.headers.get("if-match"))
 
-        @router.delete("/api/internal/educrea/activities/{activity_id}")
+        @router.delete("/api/integrations/educrea/activities/{activity_id}")
         def withdraw(activity_id: str, request: Request):
             return self.withdraw(self.token(request), activity_id, request.headers.get("if-match"))
 

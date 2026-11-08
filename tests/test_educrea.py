@@ -47,7 +47,7 @@ def review(client, key, decision="approve", feedback=""):
 
 def test_review_then_publish_and_withdraw(api):
     module, client = api
-    route = f"/api/internal/educrea/activities/{ACTIVITY}"
+    route = f"/api/integrations/educrea/activities/{ACTIVITY}"
     draft = client.get(route).json()
     assert draft["published"] is False and draft["status"] == "draft"
     submitted = client.post(route, content=package(), headers={"If-Match": '"0"'})
@@ -77,7 +77,7 @@ def test_review_then_publish_and_withdraw(api):
 
 def test_return_keeps_previous_publication(api):
     module, client = api
-    route = f"/api/internal/educrea/activities/{ACTIVITY}"
+    route = f"/api/integrations/educrea/activities/{ACTIVITY}"
     first = client.post(route, content=package(), headers={"If-Match": '"0"'}).json()
     key = first["id"]
     review(client, key)
@@ -92,7 +92,7 @@ def test_return_keeps_previous_publication(api):
 
 def test_rejects_external_resources_extra_files_and_bad_token(api):
     module, client = api
-    route = f"/api/internal/educrea/activities/{ACTIVITY}"
+    route = f"/api/integrations/educrea/activities/{ACTIVITY}"
     external = '<!doctype html><html><head><script src="https://example.invalid/x.js"></script></head><body></body></html>'
     assert client.post(route, content=package(html=external), headers={"If-Match": '"0"'}).status_code == 422
     extra = io.BytesIO()
@@ -108,7 +108,7 @@ def test_rejects_external_resources_extra_files_and_bad_token(api):
 
 def test_admin_session_lists_previews_and_approves_without_internal_token(api):
     module, client = api
-    submitted = client.post(f"/api/internal/educrea/activities/{ACTIVITY}", content=package(),
+    submitted = client.post(f"/api/integrations/educrea/activities/{ACTIVITY}", content=package(),
                             headers={"If-Match": '"0"'}).json()
     admin = TestClient(module.app)
     admin.cookies.set(module.SESSION_COOKIE, module.make_session("admin", True))
