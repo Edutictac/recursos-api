@@ -133,3 +133,30 @@ def test_admin_session_lists_previews_and_approves_without_internal_token(api):
     assert decision.status_code == 200 and decision.json()["status"] == "approved"
     anonymous = TestClient(module.app)
     assert anonymous.get("/api/admin/educrea/reviews").status_code == 403
+
+
+def test_owner_sub_marks_only_that_teachers_publications(api):
+    module, client = api
+    sub = "synthetic-owner-sub"
+    route = f"/api/integrations/educrea/activities/{ACTIVITY}"
+    submitted = client.post(route, content=package(),
+                            headers={"If-Match": '"0"', "X-Educrea-Owner-Sub": sub}).json()
+    review(client, submitted["id"])
+
+    def indexed(session_uid=""):
+        reader = TestClient(module.app)
+        if session_uid:
+            reader.cookies.set(module.SESSION_COOKIE, module.make_session(session_uid))
+        return reader.get("/api/resources?provider=edutictac-educrea").json()["items"][0]
+
+    assert indexed("oidc:" + sub)["owned"] is True
+    assert indexed("oidc:another-teacher")["owned"] is False
+    assert indexed()["owned"] is False
+
+
+def test_rejects_invalid_owner_sub(api):
+    module, client = api
+    route = f"/api/integrations/educrea/activities/{ACTIVITY}"
+    response = client.post(route, content=package(),
+                           headers={"If-Match": '"0"', "X-Educrea-Owner-Sub": "bad sub with spaces"})
+    assert response.status_code == 422

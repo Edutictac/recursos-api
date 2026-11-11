@@ -28,6 +28,7 @@ MAX_HTML = 8 * 1024 * 1024
 ID = re.compile(r"[a-f0-9]{32}\Z")
 ACTIVITY = re.compile(r"[a-zA-Z0-9-]{1,100}\Z")
 TOKEN = re.compile(r"[a-zA-Z0-9:_-]{16,100}\Z")
+OWNER_SUB = re.compile(r"[a-zA-Z0-9:_-]{1,100}\Z")
 LANGUAGE = re.compile(r"[a-zA-Z-]{2,12}\Z")
 TEMPLATE = re.compile(r"[a-z_]{1,40}\Z")
 CSP = ("sandbox allow-scripts; default-src 'none'; style-src 'unsafe-inline'; "
@@ -137,6 +138,10 @@ class EduCreaPublications:
               updated_at TEXT NOT NULL, reviewed_by TEXT NOT NULL DEFAULT '',
               approved_revision INTEGER NOT NULL DEFAULT 0, UNIQUE(owner, activity_id));
               CREATE INDEX IF NOT EXISTS idx_educrea_status ON educrea_activities(status, updated_at);""")
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(educrea_activities)")}
+            if "owner_sub" not in columns:
+                db.execute("ALTER TABLE educrea_activities ADD COLUMN owner_sub TEXT NOT NULL DEFAULT ''")
+                db.execute("CREATE INDEX IF NOT EXISTS idx_educrea_owner_sub ON educrea_activities(owner_sub)")
 
     def token(self, request, admin=False):
         supplied = request.headers.get("authorization", "")
@@ -172,7 +177,7 @@ class EduCreaPublications:
             fail("not_found", 404)
         return row
 
-    def submit(self, actor, activity_id, raw, expected):
+    def submit(self, actor, activity_id, raw, expected, owner_sub=""):
         key, digest = self.key(actor, activity_id), hashlib.sha256(raw).hexdigest()
         metadata, html = compile_publication(raw)
         with self.connect() as db:
@@ -191,12 +196,13 @@ class EduCreaPublications:
             revision = old["revision"] + 1 if old else 1
             now = datetime.now(timezone.utc).isoformat()
             db.execute("""INSERT INTO educrea_activities
-              (id,owner,activity_id,revision,status,digest,metadata,html,pending_html,feedback,updated_at,
-               reviewed_by,approved_revision) VALUES (?,?,?,?, 'pending',?,?,?,?, '',?, '',0)
+              (id,owner,owner_sub,activity_id,revision,status,digest,metadata,html,pending_html,feedback,updated_at,
+               reviewed_by,approved_revision) VALUES (?,?,?,?,?, 'pending',?,?,?,?, '',?, '',0)
               ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,status='pending',
               digest=excluded.digest,metadata=excluded.metadata,pending_html=excluded.pending_html,
+              owner_sub=CASE WHEN excluded.owner_sub='' THEN educrea_activities.owner_sub ELSE excluded.owner_sub END,
               feedback='',updated_at=excluded.updated_at,reviewed_by=''""",
-              (key, actor, activity_id, revision, digest, json.dumps(metadata),
+              (key, actor, owner_sub, activity_id, revision, digest, json.dumps(metadata),
                old["html"] if old else None, html, now))
             return self.result(self.row(db, key))
 
@@ -295,12 +301,16 @@ class EduCreaPublications:
         @router.post("/api/integrations/educrea/activities/{activity_id}")
         async def submit(activity_id: str, request: Request):
             actor = self.token(request)
+            owner_sub = request.headers.get("x-educrea-owner-sub", "")
+            if owner_sub and not OWNER_SUB.fullmatch(owner_sub):
+                fail()
             raw = bytearray()
             async for chunk in request.stream():
                 if len(raw) + len(chunk) > MAX_UPLOAD:
                     fail("publication_limit", 413)
                 raw.extend(chunk)
-            return await run_in_threadpool(self.submit, actor, activity_id, bytes(raw), request.headers.get("if-match"))
+            return await run_in_threadpool(self.submit, actor, activity_id, bytes(raw),
+                                           request.headers.get("if-match"), owner_sub)
 
         @router.delete("/api/integrations/educrea/activities/{activity_id}")
         def withdraw(activity_id: str, request: Request):

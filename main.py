@@ -850,11 +850,27 @@ def list_resources(
             indexed.append(resource)
     indexed.sort(key=lambda resource: resource.title.lower())
     page = indexed[offset:offset + limit]
+    items = [resource.to_dict() for resource in page]
+    owned_ids: set[str] = set()
+    if teacher_sub:
+        try:
+            with get_conn() as conn:
+                owned_ids = {row["id"] for row in conn.execute(
+                    "SELECT id FROM educrea_activities WHERE owner_sub=? AND status='approved'",
+                    (teacher_sub,)).fetchall()}
+        except sqlite3.Error:
+            owned_ids = set()
+    for item in items:
+        metadata = item.get("metadata_json") or {}
+        item["owned"] = bool(teacher_sub) and (
+            (item["provider"] == "edutictac-educrea" and item["external_id"] in owned_ids)
+            or (item["provider"] == "teacher-upload" and metadata.get("owner_uid") == uid)
+        )
     return {
         "total": len(indexed),
         "offset": offset,
         "limit": limit,
-        "items": [resource.to_dict() for resource in page],
+        "items": items,
     }
 
 
