@@ -129,6 +129,8 @@ class EduCreaPublications:
                 or parsed.path not in ("", "/") or parsed.query or parsed.fragment):
             raise ValueError("Invalid EduCrea public base URL")
         self.base = public_base.rstrip("/")
+        # Teachers publish directly; the administrator can still take a publication down (decision "return").
+        self.auto_publish = os.environ.get("RECURSOS_EDUCREA_AUTO_PUBLISH", "1").strip().lower() not in ("0", "false", "no")
         self.global_limit = int(os.environ.get("EDUCREA_PUBLIC_MAX_BYTES", str(2 * 1024 ** 3)))
         with connect() as db:
             db.executescript("""CREATE TABLE IF NOT EXISTS educrea_activities (
@@ -163,10 +165,15 @@ class EduCreaPublications:
     def url(self, key):
         return self.base + "/api/educrea/public/" + key + "/index.html"
 
+    def share_url(self, key):
+        # Under /api/ on purpose: the Banc service worker never caches it, so withdrawals and new versions show at once.
+        return self.url(key)
+
     def result(self, row):
         return {"id": row["id"], "revision": row["revision"], "status": row["status"],
                 "feedback": row["feedback"], "published": bool(row["html"]),
                 "url": self.url(row["id"]) if row["html"] else None,
+                "share_url": self.share_url(row["id"]) if row["html"] else None,
                 "approved_revision": row["approved_revision"], **json.loads(row["metadata"])}
 
     def row(self, db, key):
@@ -204,6 +211,8 @@ class EduCreaPublications:
               feedback='',updated_at=excluded.updated_at,reviewed_by=''""",
               (key, actor, owner_sub, activity_id, revision, digest, json.dumps(metadata),
                old["html"] if old else None, html, now))
+            if self.auto_publish:
+                self.publish(db, self.row(db, key))
             return self.result(self.row(db, key))
 
     def withdraw(self, actor, activity_id, expected):
@@ -255,14 +264,19 @@ class EduCreaPublications:
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             row = self.row(db, key)
-            if expected != f'"{row["revision"]}"' or row["status"] != "pending":
+            allowed = ("pending", "approved") if decision == "return" else ("pending",)
+            if expected != f'"{row["revision"]}"' or row["status"] not in allowed:
                 fail("publication_conflict", 412)
             if decision == "approve":
                 self.publish(db, row)
             else:
+                live = row["status"] == "approved"  # no prior review: returning a live publication takes it down
                 db.execute("""UPDATE educrea_activities SET status='returned',pending_html=NULL,
+                  html=CASE WHEN ? THEN NULL ELSE html END,approved_revision=CASE WHEN ? THEN 0 ELSE approved_revision END,
                   feedback=?,updated_at=?,reviewed_by='admin' WHERE id=?""",
-                           (feedback.strip(), datetime.now(timezone.utc).isoformat(), key))
+                           (live, live, feedback.strip(), datetime.now(timezone.utc).isoformat(), key))
+                if live:
+                    db.execute("UPDATE resources SET active=0 WHERE provider=? AND external_id=?", (PROVIDER, key))
             return self.result(self.row(db, key))
 
     def admin_list(self, status="pending"):

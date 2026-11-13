@@ -30,6 +30,19 @@ def package(title="Una activitat", html=None):
 
 @pytest.fixture
 def api(tmp_path, monkeypatch):
+    monkeypatch.setenv("RECURSOS_EDUCREA_AUTO_PUBLISH", "0")  # review mode, kept for deployments that want it
+    monkeypatch.setenv("RECURSOS_EDUCREA_INGEST_TOKEN", TOKEN)
+    monkeypatch.setenv("RECURSOS_EDUCREA_REVIEW_TOKEN", "synthetic-review-token")
+    monkeypatch.setenv("EDUCREA_PUBLIC_BASE_URL", "http://testserver")
+    module = load_main(tmp_path, monkeypatch)
+    client = TestClient(module.app)
+    client.headers.update({"Authorization": f"Bearer {TOKEN}", "X-Educrea-Publisher": PUBLISHER})
+    return module, client
+
+
+@pytest.fixture
+def direct(tmp_path, monkeypatch):
+    monkeypatch.delenv("RECURSOS_EDUCREA_AUTO_PUBLISH", raising=False)  # default: teachers publish directly
     monkeypatch.setenv("RECURSOS_EDUCREA_INGEST_TOKEN", TOKEN)
     monkeypatch.setenv("RECURSOS_EDUCREA_REVIEW_TOKEN", "synthetic-review-token")
     monkeypatch.setenv("EDUCREA_PUBLIC_BASE_URL", "http://testserver")
@@ -160,3 +173,28 @@ def test_rejects_invalid_owner_sub(api):
     response = client.post(route, content=package(),
                            headers={"If-Match": '"0"', "X-Educrea-Owner-Sub": "bad sub with spaces"})
     assert response.status_code == 422
+
+
+def test_teacher_publishes_directly_with_short_share_link_and_admin_can_take_it_down(direct):
+    module, client = direct
+    route = f"/api/integrations/educrea/activities/{ACTIVITY}"
+    result = client.post(route, content=package(), headers={"If-Match": '"0"'}).json()
+    key = result["id"]
+    assert result["status"] == "approved" and result["published"] is True
+    assert result["share_url"] == f"http://testserver/api/educrea/public/{key}/index.html"
+    shared = TestClient(module.app).get(result["share_url"].replace("http://testserver", ""))
+    assert shared.status_code == 200 and "Hola" in shared.text
+    assert "sandbox allow-scripts" in shared.headers["Content-Security-Policy"]
+    assert client.get("/api/resources?provider=edutictac-educrea").json()["items"][0]["external_id"] == key
+    # republishing replaces the live version immediately
+    again = client.post(route, content=package(title="Nova versio"), headers={"If-Match": f'"{result["revision"]}"'}).json()
+    assert again["status"] == "approved" and again["revision"] == result["revision"] + 1
+    # the administrator can still take a live publication down
+    down = review(client, key, "return", "No es adequada")
+    assert down.status_code == 412  # wrong revision in If-Match
+    down = client.post(f"/api/internal/educrea/reviews/{key}", headers={
+        "Authorization": "Bearer synthetic-review-token", "If-Match": f'"{again["revision"]}"'},
+        json={"decision": "return", "feedback": "No es adequada"})
+    assert down.status_code == 200 and down.json()["status"] == "returned" and down.json()["share_url"] is None
+    assert TestClient(module.app).get(f"/api/educrea/public/{key}/index.html").status_code == 404
+    assert client.get("/api/resources?provider=edutictac-educrea").json()["items"] == []
