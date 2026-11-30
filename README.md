@@ -207,6 +207,33 @@ del Banc perquè EduCrea les oferisca al formulari de publicació. En aprovar-se
 una àrea canònica i l’etapa es desa també a `educational_level` perquè els
 filtres del catàleg funcionen.
 
+## Paquets web del professorat
+
+Els docents amb sessió publiquen directament aplicacions d’un sol fitxer HTML o
+paquets `.zip` (web o SCORM), `.elpx` (eXeLearning) i `.h5p`, de fins a 20 MB
+(`RECURSOS_PACKAGES_MAX_BYTES`). Els reprodueix el Visor Web-ZIP d’EduTicTac
+(`RECURSOS_VIEWER_URL`, per defecte `https://visor.edutictac.es`), en un altre
+subdomini i sense galetes, perquè el codi dels paquets no puga actuar amb la
+sessió del Banc.
+
+- `POST /api/teacher/packages`: cos = fitxer; capçaleres codificades en URL
+  `X-Upload-Filename`, `X-Upload-Title`, `X-Upload-Description`,
+  `X-Upload-Subject`, `X-Upload-Stage`, `X-Upload-Language`, `X-Upload-License`
+  i `X-Upload-Author`. Es publica al moment (`provider=teacher-package`).
+- `GET /api/teacher/packages`: paquets propis.
+- `POST /api/teacher/packages/{id}/file`: substitueix el fitxer (només l’autor o
+  un administrador).
+- `DELETE /api/teacher/packages/{id}`: el retira del catàleg i esborra el fitxer.
+- `GET /api/packages/{id}/{hash}.{zip|elpx|h5p}`: descàrrega pública per al visor,
+  amb CORS només per a l’origen del visor i memòria cau `immutable`.
+
+El servidor no descomprimeix ni serveix el contingut com a web: valida el ZIP
+(`validate_zip`: mida, zip bomb, zip slip, profunditat), detecta SCORM amb
+`imsmanifest.xml`, exigeix que un H5P porte les seues biblioteques (el visor no
+consulta api.h5p.org) i guarda el fitxer pel seu SHA-256 en
+`RECURSOS_PACKAGES_DIR`. Un HTML solt es guarda dins d’un ZIP amb `index.html`.
+Cada versió té una URL distinta, perquè el visor no comprova versions noves.
+
 ## Catàleg local i exportació interna
 
 Amb `EDUHOOT_LOCAL_CATALOG=1`, les activitats d’EduHoot es consulten al servei

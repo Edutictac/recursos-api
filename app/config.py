@@ -19,6 +19,11 @@ APP_BASE_URL = os.environ.get("RECURSOS_APP_URL", "https://recursos.edutictac.es
 # Documentos privados subidos por docentes.
 DOCUMENTS_DIR = os.environ.get("RECURSOS_DOCUMENTS_DIR", "/var/lib/recursos-api/documents")
 DOCUMENTS_MAX_BYTES = int(os.environ.get("RECURSOS_DOCUMENTS_MAX_BYTES", str(25 * 1024 * 1024)))
+# Paquetes web del profesorado (HTML, ZIP, SCORM, ELPX, H5P) reproducidos por el visor.
+PACKAGES_DIR = os.environ.get("RECURSOS_PACKAGES_DIR", "/var/lib/recursos-api/packages")
+PACKAGES_MAX_BYTES = int(os.environ.get("RECURSOS_PACKAGES_MAX_BYTES", str(20 * 1024 * 1024)))
+VIEWER_URL = os.environ.get("RECURSOS_VIEWER_URL", "https://visor.edutictac.es").rstrip("/")
+
 DOCUMENTS_ALLOWED_EXTENSIONS = {
     ".pdf", ".doc", ".docx", ".odt", ".ppt", ".pptx", ".xls", ".xlsx", ".txt",
 }

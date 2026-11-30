@@ -52,6 +52,7 @@ from app.httpclient import get_bytes, get_json_with_headers
 from app.models import Resource
 from app.books import Publications
 from app.educrea import CSP, EduCreaPublications
+from app.packages import PROVIDER as PACKAGE_PROVIDER, TeacherPackages
 from app.providers.eduhoot import EduHootProvider
 
 DB_PATH = os.environ.get("RECURSOS_DB", "/var/lib/recursos-api/recursos.db")
@@ -592,6 +593,19 @@ def _require_teacher(request: Request) -> str:
     return uid
 
 
+teacher_packages = TeacherPackages(
+    get_conn,
+    storage_dir=config.PACKAGES_DIR,
+    max_bytes=config.PACKAGES_MAX_BYTES,
+    public_base=config.APP_BASE_URL,
+    viewer_url=config.VIEWER_URL,
+    viewer_origin=config.VIEWER_URL,
+    require_teacher=lambda request: _require_teacher(request),
+    session=lambda request: get_session(request),
+)
+app.include_router(teacher_packages.router())
+
+
 # --- Índice federado de recursos (búsqueda unificada) ---
 
 def _norm(s: str) -> str:
@@ -864,8 +878,10 @@ def list_resources(
         metadata = item.get("metadata_json") or {}
         item["owned"] = bool(teacher_sub) and (
             (item["provider"] == "edutictac-educrea" and item["external_id"] in owned_ids)
-            or (item["provider"] == "teacher-upload" and metadata.get("owner_uid") == uid)
+            or (item["provider"] in ("teacher-upload", PACKAGE_PROVIDER) and metadata.get("owner_uid") == uid)
         )
+        if item["provider"] == PACKAGE_PROVIDER:
+            item["metadata_json"] = {key: metadata[key] for key in ("format", "scorm_version") if key in metadata}
     return {
         "total": len(indexed),
         "offset": offset,
