@@ -26,7 +26,7 @@ echo "[captures]"
   --db "$DB" --packages "$PACKAGES" --images "$IMAGES" \
   --overrides "$OVERRIDES" --state "$STATE" \
   --image recursos-capture-offline:local --proxy 127.0.0.1:8765 \
-  --limit 60 || echo "[captures] ha fallado; se continúa con el catálogo actual"
+  --limit 120 || echo "[captures] ha fallado; se continúa con el catálogo actual"
 
 echo "[export-catalog]"
 RECURSOS_IMAGE_OVERRIDES="$OVERRIDES" "$PY" -m app.cli export-catalog \

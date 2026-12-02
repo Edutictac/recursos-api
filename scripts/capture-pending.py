@@ -72,6 +72,11 @@ def candidates(db: Path, providers: set[str], overrides: dict, failures: dict, l
         key = f"{row['provider']}:{row['external_id']}"
         if key in overrides:
             continue
+        if row["provider"] != "teacher-package":
+            hosts = REMOTE_HOSTS.get(row["provider"], set())
+            url = row["play_url"] or ""
+            if not hosts or not any(url.startswith(f"https://{host}/") for host in hosts):
+                continue
         failed = failures.get(key) or {}
         if int(failed.get("attempts", 0)) >= 3:
             try:
