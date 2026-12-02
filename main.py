@@ -1127,6 +1127,10 @@ def unpublish_play_activity(activity_id: str, request: Request) -> dict:
 THUMB_DIR = os.environ.get("RECURSOS_THUMB_DIR", "/var/lib/recursos-api/thumb")
 THUMB_MAX_BYTES = 5 * 1024 * 1024
 THUMB_TTL = 7 * 24 * 3600
+GAME_THUMB_DIR = os.environ.get("RECURSOS_GAME_THUMB_DIR") or str(
+    Path(DB_PATH).parent / "game-images"
+)
+GAME_THUMB_NAME = re.compile(r"[a-f0-9]{32}\.png\Z")
 
 _CONTENT_TYPES = {
     ".png": "image/png",
@@ -1177,6 +1181,21 @@ def thumb_proxy(url: str = "") -> Response:
         content=data,
         media_type=media_type,
         headers={"Cache-Control": "public, max-age=86400"},
+    )
+
+
+@app.get("/api/game-thumb/{filename}")
+def game_thumb(filename: str) -> FileResponse:
+    """Sirve capturas generadas para el catálogo; nunca rutas arbitrarias."""
+    if not GAME_THUMB_NAME.fullmatch(filename):
+        raise HTTPException(status_code=404)
+    path = Path(GAME_THUMB_DIR) / filename
+    if not path.is_file():
+        raise HTTPException(status_code=404)
+    return FileResponse(
+        path,
+        media_type="image/png",
+        headers={"Cache-Control": "public, max-age=31536000, immutable"},
     )
 
 

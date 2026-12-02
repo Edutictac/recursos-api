@@ -6,7 +6,9 @@ a partir de la tabla `resources`, para no tocar el frontend en esta fase.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
+import re
 from urllib.parse import quote, urlparse
 
 from . import config
@@ -99,6 +101,21 @@ def export_catalog(
         )
     )
     games = [_to_game(res) for _, res in entries]
+    # Les captures seleccionades manualment són preferents respecte a les
+    # miniatures antigues de la font. El fitxer és operatiu, fora del repo.
+    overrides_path = os.environ.get("RECURSOS_IMAGE_OVERRIDES", "")
+    if overrides_path:
+        overrides = json.loads(Path(overrides_path).read_text(encoding="utf-8"))
+        if not isinstance(overrides, dict):
+            raise ValueError("El mapa de miniaturas debe ser un objeto")
+        for game in games:
+            image = overrides.get(f"{game['source']}:{game['id']}")
+            if isinstance(image, str) and re.fullmatch(
+                r"assets/game-images/[A-Za-z0-9._-]+\.(?:png|jpg|jpeg|webp)"
+                r"|/api/game-thumb/[a-f0-9]{32}\.png",
+                image,
+            ):
+                game["image"] = image
 
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
