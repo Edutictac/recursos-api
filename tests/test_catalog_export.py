@@ -21,10 +21,10 @@ def test_export_current_index_preserves_tags_without_legacy_input(tmp_path, monk
     assert result == {"total": 1, "home": 1, "by_provider": {"commons": 1}}
     assert len(games) == 1 and games[0]["id"] == "story"
     assert games[0]["tags"] == ["lectura", "Valencià"]
+    assert games[0]["indexed_at"]
     assert home == games
 
 
-@pytest.mark.parametrize("authorization", [None, "Bearer incorrect"])
 def test_export_puts_novedad_resources_first(tmp_path, monkeypatch):
     main = load_main(tmp_path, monkeypatch)
     main.import_catalog({"items": [

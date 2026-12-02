@@ -51,6 +51,8 @@ def test_import_catalog_creates_updates_and_deactivates(monkeypatch, tmp_path):
     assert first["created"] == 2
     assert first["providers"] == 1
     assert first["errors"] == 0
+    with get_conn() as conn:
+        original_date = conn.execute("SELECT indexed_at FROM resources WHERE external_id='b'").fetchone()[0]
 
     second = import_catalog({
         "items": [_item("a", "A"), _item("b", "B cambiado"), _item("c", "C")]
@@ -58,6 +60,8 @@ def test_import_catalog_creates_updates_and_deactivates(monkeypatch, tmp_path):
     assert second["created"] == 1
     assert second["updated"] == 1
     assert second["unchanged"] == 1
+    with get_conn() as conn:
+        assert conn.execute("SELECT indexed_at FROM resources WHERE external_id='b'").fetchone()[0] == original_date
 
     third = import_catalog({"items": [_item("a", "A")]})
     assert third["unchanged"] == 1

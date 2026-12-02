@@ -60,6 +60,8 @@ def _to_game(r: Resource) -> dict:
         game["image"] = _thumb_url(r.thumbnail_url)
     if r.tags:
         game["tags"] = [str(t) for t in r.tags if t]
+    if r.indexed_at:
+        game["indexed_at"] = r.indexed_at
     if r.format == "flash":
         game["flash"] = True
     if (r.metadata_json or {}).get("novedad"):

@@ -64,6 +64,11 @@ def test_play_publish_is_idempotent_and_unpublishable(tmp_path, monkeypatch):
     assert duplicate["resource_id"] == "edutictac-play:Ab12Cd34"
     with main.get_conn() as conn:
         assert conn.execute("SELECT COUNT(*) AS n FROM resources WHERE provider = 'edutictac-play'").fetchone()["n"] == 1
+        original = conn.execute("SELECT indexed_at, created_at_source FROM resources WHERE provider = 'edutictac-play'").fetchone()
+    main.publish_play_activity("Ab12Cd34", main.PlayResourcePublishIn(**payload("v2")), request())
+    with main.get_conn() as conn:
+        updated = conn.execute("SELECT indexed_at, created_at_source FROM resources WHERE provider = 'edutictac-play'").fetchone()
+        assert tuple(updated) == tuple(original)
 
     current = main.get_play_activity("Ab12Cd34", request())
     assert current["status"] == "published"

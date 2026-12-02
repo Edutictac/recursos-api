@@ -1081,7 +1081,7 @@ def publish_play_activity(activity_id: str, payload: PlayResourcePublishIn, requ
             conn.execute(
                 f"INSERT INTO resources ({columns}) VALUES ({placeholders}) "
                 "ON CONFLICT(provider, external_id) DO UPDATE SET "
-                + ", ".join(f"{key} = excluded.{key}" for key in row if key not in {"provider", "external_id"}),
+                + ", ".join(f"{key} = excluded.{key}" for key in row if key not in {"provider", "external_id", "indexed_at", "created_at_source"}),
                 row,
             )
             saved = conn.execute(

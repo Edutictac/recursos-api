@@ -105,7 +105,7 @@ def _update_sql() -> str:
         "license_known", "language", "resource_type", "format", "subject",
         "educational_stage", "educational_level", "tags", "source_url", "play_url",
         "download_url", "reuse_url", "thumbnail_url", "metadata_json",
-        "created_at_source", "updated_at_source", "indexed_at", "last_synced_at",
+        "created_at_source", "updated_at_source", "last_synced_at",
         "active",
     ]
     sets = ", ".join(f"{c} = :{c}" for c in cols)

@@ -38,12 +38,16 @@ def test_sync_creates_then_updates(monkeypatch, tmp_path):
     assert run1.updated == 0
     assert run1.unchanged == 0
     assert run1.status == "ok"
+    with get_conn() as conn:
+        original_date = conn.execute("SELECT indexed_at FROM resources WHERE external_id='2'").fetchone()[0]
 
     # Segundo sync: 1 sin cambios, 1 modificado, 1 nuevo.
     run2 = run_sync(DummyProvider([_res("1", "A"), _res("2", "B cambiado"), _res("3", "C")]))
     assert run2.created == 1
     assert run2.updated == 1
     assert run2.unchanged == 1
+    with get_conn() as conn:
+        assert conn.execute("SELECT indexed_at FROM resources WHERE external_id='2'").fetchone()[0] == original_date
 
 
 def test_sync_marks_missing_inactive(monkeypatch, tmp_path):

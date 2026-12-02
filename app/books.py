@@ -341,7 +341,7 @@ class Publications:
             thumbnail_url=url + "cover.png", metadata_json={"page_count":meta["page_count"],"revision":revision},
             indexed_at=now,last_synced_at=now).to_row()
         columns = list(resource)
-        db.execute("INSERT INTO resources (" + ",".join(columns) + ") VALUES (" + ",".join("?" for _ in columns) + ") ON CONFLICT(provider,external_id) DO UPDATE SET " + ",".join(c + "=excluded." + c for c in columns if c not in ("provider", "external_id")), tuple(resource.values()))
+        db.execute("INSERT INTO resources (" + ",".join(columns) + ") VALUES (" + ",".join("?" for _ in columns) + ") ON CONFLICT(provider,external_id) DO UPDATE SET " + ",".join(c + "=excluded." + c for c in columns if c not in ("provider", "external_id", "indexed_at")), tuple(resource.values()))
         return self.result(db.execute("SELECT * FROM llibres_publications WHERE id=?", (key,)).fetchone())
     def router(self):
         router = APIRouter()

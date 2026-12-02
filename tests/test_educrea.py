@@ -185,10 +185,12 @@ def test_teacher_publishes_directly_with_short_share_link_and_admin_can_take_it_
     shared = TestClient(module.app).get(result["share_url"].replace("http://testserver", ""))
     assert shared.status_code == 200 and "Hola" in shared.text
     assert "sandbox allow-scripts" in shared.headers["Content-Security-Policy"]
-    assert client.get("/api/resources?provider=edutictac-educrea").json()["items"][0]["external_id"] == key
+    indexed = client.get("/api/resources?provider=edutictac-educrea").json()["items"][0]
+    assert indexed["external_id"] == key
     # republishing replaces the live version immediately
     again = client.post(route, content=package(title="Nova versio"), headers={"If-Match": f'"{result["revision"]}"'}).json()
     assert again["status"] == "approved" and again["revision"] == result["revision"] + 1
+    assert client.get("/api/resources?provider=edutictac-educrea").json()["items"][0]["indexed_at"] == indexed["indexed_at"]
     # the administrator can still take a live publication down
     down = review(client, key, "return", "No es adequada")
     assert down.status_code == 412  # wrong revision in If-Match

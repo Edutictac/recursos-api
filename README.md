@@ -41,6 +41,10 @@ de recursos (índex federat i integracions educatives) continua en aquest servei
   autenticada d'una activitat de Play
 - `GET  /api/admin/sources` - estat de les fonts de recursos (requereix admin)
 
+L'exportació estàtica inclou `indexed_at` per ordenar els recursos per data
+d'indexació. Les actualitzacions conserven aquesta data; els valors històrics
+poden correspondre a una actualització anterior a aquest canvi.
+
 Identitat anònima per cookie firmada (HMAC, sense Google). El mode admin
 s'activa en iniciar sessió amb Authentik si el correu OIDC figura en
 `OIDC_ADMIN_EMAILS`. L'alumnat pot iniciar sessió amb una credencial pseudònima

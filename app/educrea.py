@@ -253,7 +253,7 @@ class EduCreaPublications:
         columns = list(resource)
         db.execute("INSERT INTO resources (" + ",".join(columns) + ") VALUES (" + ",".join("?" for _ in columns) + ") "
                    "ON CONFLICT(provider,external_id) DO UPDATE SET "
-                   + ",".join(c + "=excluded." + c for c in columns if c not in ("provider", "external_id")),
+                   + ",".join(c + "=excluded." + c for c in columns if c not in ("provider", "external_id", "indexed_at")),
                    tuple(resource.values()))
 
     def decide(self, key, expected, decision, feedback=""):

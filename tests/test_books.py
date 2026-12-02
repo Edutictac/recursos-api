@@ -54,6 +54,7 @@ def test_publish_update_withdraw_are_atomic_and_idempotent(books):
     assert client.post(route,content=body,headers={'If-Match':'"0"'}).json()['revision']==1
     public=TestClient(module.app)
     items=public.get('/api/llibres/books').json()['items'];assert len(items)==1
+    original_date=items[0]['indexed_at']
     assert public.get('/api/resources?provider=edutictac-llibres').json()['items'][0]['external_id']==key
     html=public.get('/api/llibres/public/'+key+'/index.html')
     assert html.status_code==200 and 'Una història' in html.text
@@ -70,6 +71,7 @@ def test_publish_update_withdraw_are_atomic_and_idempotent(books):
     assert client.get(route).json()['title']=='Un conte'
     updated=client.post(route,content=package(title='Canviat'),headers={'If-Match':'"1"'})
     assert updated.json()['id']==key and updated.json()['revision']==2
+    assert public.get('/api/llibres/books').json()['items'][0]['indexed_at']==original_date
     assert public.get('/api/llibres/public/'+key+'/source.elpx').status_code==404
     assert client.delete(route,headers={'If-Match':'"1"'}).status_code==412
     assert client.delete(route,headers={'If-Match':'"2"'}).json()['published'] is False
