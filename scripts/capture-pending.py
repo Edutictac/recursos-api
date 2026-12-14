@@ -27,6 +27,12 @@ DEFAULT_STATE = "/srv/recursos-api/capture-state.json"
 DEFAULT_PACKAGES = "/srv/recursos-api/packages"
 DEFAULT_IMAGE = "recursos-capture-offline:local"
 OPEN_PROVIDERS = {"teacher-link"}
+GEMINI_SHARE = ("https://share.gemini.google/", "https://gemini.google.com/share/")
+NOT_RESOURCE_EXIT = 3
+
+
+class NotResource(Exception):
+    """L'enllaç no porta a un recurs educatiu (p. ex. una conversa de Gemini compartida)."""
 REMOTE_HOSTS = {
     "h5p": {"hub-api.h5p.org"},
     "edutictac-educrea": {"recursos.edutictac.es"},
@@ -140,8 +146,13 @@ def capture_one(item: dict, destination: Path, image: str, packages: Path, proxy
         elif provider in OPEN_PROVIDERS:
             if open_proxy is None:
                 raise ValueError("proxy obert no configurat")
-            command = [sys.executable, str(HERE / "capture-url.py"), item["play_url"], str(temporary),
-                       "--image", image, "--proxy", open_proxy.address(), "--timeout", str(timeout), "--any-public"]
+            if item["play_url"].startswith(GEMINI_SHARE):
+                # Les aplicacions compartides de Gemini demanen dos clics abans de mostrar-se.
+                command = [sys.executable, str(HERE / "capture-interactive.py"), item["play_url"], str(temporary),
+                           "--image", image, "--proxy", open_proxy.address(), "--timeout", str(timeout + 20)]
+            else:
+                command = [sys.executable, str(HERE / "capture-url.py"), item["play_url"], str(temporary),
+                           "--image", image, "--proxy", open_proxy.address(), "--timeout", str(timeout), "--any-public"]
         else:
             hosts = REMOTE_HOSTS.get(provider, set())
             if not hosts or not proxy:
@@ -153,9 +164,12 @@ def capture_one(item: dict, destination: Path, image: str, packages: Path, proxy
             for host in hosts:
                 command += ["--allow-host", host]
         try:
-            subprocess.run(command, check=True, timeout=timeout + 20,
-                           stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+            subprocess.run(command, check=True, timeout=timeout + 60,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         except subprocess.CalledProcessError as exc:
+            if exc.returncode == NOT_RESOURCE_EXIT:
+                lines = (exc.stdout or b"").decode("utf-8", "replace").strip().splitlines()
+                raise NotResource(lines[-1].removeprefix("NO_RESOURCE: ") if lines else "no és un recurs") from None
             detail = (exc.stderr or b"").decode("utf-8", "replace").strip().splitlines()
             raise RuntimeError(detail[-1] if detail else f"código {exc.returncode}") from None
         os.replace(temporary, destination)
@@ -220,6 +234,12 @@ def main() -> int:
                 failures.pop(key, None)
                 captured += 1
                 print(f"[capturada] {key}")
+            except NotResource as exc:
+                # No es torna a intentar: cal que una persona revise l'enllaç.
+                failures[key] = {"attempts": 3, "last_at": now(), "not_resource": True,
+                                 "url": item.get("play_url", ""), "error": str(exc)[:300]}
+                failed += 1
+                print(f"[no-recurs] {key}: {exc} {item.get('play_url', '')}")
             except Exception as exc:  # noqa: BLE001 - un recurso roto no detiene el lote
                 previous = failures.get(key) or {}
                 failures[key] = {"attempts": int(previous.get("attempts", 0)) + 1, "last_at": now(),
