@@ -16,11 +16,12 @@ from urllib.parse import urlsplit
 from PIL import Image, ImageStat
 
 
-def capture(url: str, output: Path, image: str, proxy: str, hosts: list[str], timeout: int) -> None:
+def capture(url: str, output: Path, image: str, proxy: str, hosts: list[str], timeout: int,
+            any_public: bool = False) -> None:
     parsed = urlsplit(url)
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
         raise ValueError("URL no válida")
-    if parsed.hostname.lower() not in {h.lower() for h in hosts}:
+    if not any_public and parsed.hostname.lower() not in {h.lower() for h in hosts}:
         raise ValueError("host no permitido")
     proxy_parts = urlsplit(f"http://{proxy}")
     if proxy_parts.hostname not in ("127.0.0.1", "::1") or not proxy_parts.port:
@@ -70,7 +71,11 @@ if __name__ == "__main__":
     parser.add_argument("output", type=Path)
     parser.add_argument("--image", required=True)
     parser.add_argument("--proxy", required=True, help="127.0.0.1:puerto")
-    parser.add_argument("--allow-host", action="append", default=[], required=True)
+    parser.add_argument("--allow-host", action="append", default=[])
+    parser.add_argument("--any-public", action="store_true",
+                        help="qualsevol host públic: el proxy ha d'estar en mode PROXY_ALLOW_ANY_PUBLIC")
     parser.add_argument("--timeout", type=int, default=50)
     args = parser.parse_args()
-    capture(args.url, args.output.resolve(), args.image, args.proxy, args.allow_host, args.timeout)
+    if not args.allow_host and not args.any_public:
+        parser.error("cal --allow-host o --any-public")
+    capture(args.url, args.output.resolve(), args.image, args.proxy, args.allow_host, args.timeout, args.any_public)

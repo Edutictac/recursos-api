@@ -61,3 +61,18 @@ def test_others_cannot_touch_a_link_but_admin_can(tmp_path, monkeypatch):
     admin.cookies.set(main.SESSION_COOKIE, main.make_session('admin', True))
     assert admin.patch(f'/api/teacher/resources/teacher-link/{key}', json=edit).status_code == 200
     assert admin.delete(f'/api/teacher/resources/teacher-link/{key}').status_code == 204
+
+
+def test_captured_thumbnail_is_applied_to_live_resources(tmp_path, monkeypatch):
+    import json
+    main = load_main(tmp_path, monkeypatch)
+    teacher = client_for(main, 'oidc:teacher-1')
+    key = _publish(teacher)
+    anonymous = client_for(main)
+    item = anonymous.get('/api/resources', params={'provider': 'teacher-link'}).json()['items'][0]
+    assert item['thumbnail_url'] == ''
+    thumb = '/api/game-thumb/' + 'a' * 32 + '.png'
+    overrides = tmp_path / 'image-overrides.json'
+    overrides.write_text(json.dumps({f'teacher-link:teacher-link:{key}': thumb, 'x:y': 'javascript:bad'}))
+    item = anonymous.get('/api/resources', params={'provider': 'teacher-link'}).json()['items'][0]
+    assert item['thumbnail_url'] == thumb

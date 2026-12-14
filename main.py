@@ -1015,6 +1015,10 @@ def list_resources(
     indexed.sort(key=lambda resource: resource.title.lower())
     page = indexed[offset:offset + limit]
     items = [resource.to_dict() for resource in page]
+    overrides = image_overrides()
+    for item in items:
+        if not item.get("thumbnail_url"):
+            item["thumbnail_url"] = overrides.get(f"{item['provider']}:{item['external_id']}", "")
     owned_ids: set[str] = set()
     if teacher_sub:
         try:
@@ -1281,6 +1285,28 @@ GAME_THUMB_DIR = os.environ.get("RECURSOS_GAME_THUMB_DIR") or str(
     Path(DB_PATH).parent / "game-images"
 )
 GAME_THUMB_NAME = re.compile(r"[a-f0-9]{32}\.png\Z")
+IMAGE_OVERRIDES_PATH = os.environ.get("RECURSOS_IMAGE_OVERRIDES") or str(
+    Path(DB_PATH).parent / "image-overrides.json"
+)
+_overrides_cache: tuple[float, dict[str, str]] = (-1.0, {})
+
+
+def image_overrides() -> dict[str, str]:
+    """Miniatures capturades (proveïdor:id → /api/game-thumb/...), rellegides si canvia el fitxer."""
+    global _overrides_cache
+    try:
+        mtime = Path(IMAGE_OVERRIDES_PATH).stat().st_mtime
+    except OSError:
+        return {}
+    if mtime != _overrides_cache[0]:
+        try:
+            data = json.loads(Path(IMAGE_OVERRIDES_PATH).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            data = {}
+        clean = {str(k): str(v) for k, v in data.items()
+                 if isinstance(data, dict) and isinstance(v, str) and v.startswith("/api/game-thumb/")} if isinstance(data, dict) else {}
+        _overrides_cache = (mtime, clean)
+    return _overrides_cache[1]
 
 _CONTENT_TYPES = {
     ".png": "image/png",

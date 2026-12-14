@@ -2,7 +2,8 @@
 """Generate thumbnails for indexed activities that have no source image.
 
 It never edits the catalogue: successful captures are recorded in an override
-map that the exporter applies. Teacher packages are rendered offline from their
+map that the exporter and the API apply. Teacher links (any public web) are
+captured through a temporary proxy that only reaches public addresses. Teacher packages are rendered offline from their
 stored ZIP; H5P, EduCrea and legacy JClic pages are rendered through a local
 allowlist proxy. State and failures are kept for monitoring.
 """
@@ -25,6 +26,7 @@ DEFAULT_OVERRIDES = "/srv/recursos-api/image-overrides.json"
 DEFAULT_STATE = "/srv/recursos-api/capture-state.json"
 DEFAULT_PACKAGES = "/srv/recursos-api/packages"
 DEFAULT_IMAGE = "recursos-capture-offline:local"
+OPEN_PROVIDERS = {"teacher-link"}
 REMOTE_HOSTS = {
     "h5p": {"hub-api.h5p.org"},
     "edutictac-educrea": {"recursos.edutictac.es"},
@@ -72,7 +74,11 @@ def candidates(db: Path, providers: set[str], overrides: dict, failures: dict, l
         key = f"{row['provider']}:{row['external_id']}"
         if key in overrides:
             continue
-        if row["provider"] != "teacher-package":
+        if row["provider"] in OPEN_PROVIDERS:
+            url = row["play_url"] or ""
+            if not (url.startswith("https://") or url.startswith("http://")):
+                continue
+        elif row["provider"] != "teacher-package":
             hosts = REMOTE_HOSTS.get(row["provider"], set())
             url = row["play_url"] or ""
             if not hosts or not any(url.startswith(f"https://{host}/") for host in hosts):
@@ -89,7 +95,33 @@ def candidates(db: Path, providers: set[str], overrides: dict, failures: dict, l
     return allowed[:limit], len(allowed)
 
 
-def capture_one(item: dict, destination: Path, image: str, packages: Path, proxy: str, timeout: int) -> None:
+class OpenProxy:
+    """Proxy temporal cap a qualsevol adreça pública, només mentre dura el lot."""
+
+    def __init__(self, port: int):
+        self.port, self.process = port, None
+
+    def address(self) -> str:
+        if self.process is None:
+            env = {"PATH": os.environ.get("PATH", ""), "PROXY_ALLOW_ANY_PUBLIC": "1", "PROXY_PORT": str(self.port)}
+            self.process = subprocess.Popen([sys.executable, str(HERE / "allowlist-proxy.py")], env=env,
+                                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            time.sleep(1)
+            if self.process.poll() is not None:
+                raise RuntimeError("no s'ha pogut obrir el proxy temporal")
+        return f"127.0.0.1:{self.port}"
+
+    def close(self) -> None:
+        if self.process is not None:
+            self.process.terminate()
+            try:
+                self.process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+
+
+def capture_one(item: dict, destination: Path, image: str, packages: Path, proxy: str, timeout: int,
+                open_proxy: "OpenProxy | None" = None) -> None:
     provider = item["provider"]
     key = f"{provider}:{item['external_id']}"
     temporary = destination.with_name(f".{destination.name}.{os.getpid()}.tmp")
@@ -105,6 +137,11 @@ def capture_one(item: dict, destination: Path, image: str, packages: Path, proxy
                 raise ValueError("el archivo del paquete no existe")
             command = [sys.executable, str(HERE / "capture-offline.py"), str(package), str(temporary),
                        "--image", image, "--timeout", str(timeout)]
+        elif provider in OPEN_PROVIDERS:
+            if open_proxy is None:
+                raise ValueError("proxy obert no configurat")
+            command = [sys.executable, str(HERE / "capture-url.py"), item["play_url"], str(temporary),
+                       "--image", image, "--proxy", open_proxy.address(), "--timeout", str(timeout), "--any-public"]
         else:
             hosts = REMOTE_HOSTS.get(provider, set())
             if not hosts or not proxy:
@@ -135,6 +172,7 @@ def main() -> int:
     parser.add_argument("--packages", default=os.environ.get("RECURSOS_PACKAGES_DIR", DEFAULT_PACKAGES))
     parser.add_argument("--image", default=os.environ.get("RECURSOS_CAPTURE_IMAGE", DEFAULT_IMAGE))
     parser.add_argument("--proxy", default=os.environ.get("RECURSOS_CAPTURE_PROXY", "127.0.0.1:8765"))
+    parser.add_argument("--open-proxy-port", type=int, default=int(os.environ.get("RECURSOS_CAPTURE_OPEN_PROXY_PORT", "8766")))
     parser.add_argument("--limit", type=int, default=int(os.environ.get("RECURSOS_CAPTURE_LIMIT", "60")))
     parser.add_argument("--timeout", type=int, default=int(os.environ.get("RECURSOS_CAPTURE_TIMEOUT", "50")))
     parser.add_argument("--provider", action="append", default=[])
@@ -143,7 +181,7 @@ def main() -> int:
 
     db, images = Path(args.db), Path(args.images)
     overrides_path, state_path = Path(args.overrides), Path(args.state)
-    providers = set(args.provider or REMOTE_HOSTS.keys() | {"teacher-package"})
+    providers = set(args.provider or REMOTE_HOSTS.keys() | {"teacher-package"} | OPEN_PROVIDERS)
     if not db.is_file():
         print(f"ERROR: no existe la base {db}", file=sys.stderr)
         return 1
@@ -168,28 +206,33 @@ def main() -> int:
 
     images.mkdir(parents=True, exist_ok=True)
     captured = failed = 0
-    for item in pending:
-        provider, external_id = item["provider"], item["external_id"]
-        key = f"{provider}:{external_id}"
-        name = hashlib.sha256(key.encode()).hexdigest()[:32] + ".png"
-        destination = images / name
-        try:
-            capture_one(item, destination, args.image, Path(args.packages), args.proxy, args.timeout)
-            overrides[key] = f"/api/game-thumb/{name}"
-            atomic_json(overrides_path, overrides)
-            failures.pop(key, None)
-            captured += 1
-            print(f"[capturada] {key}")
-        except Exception as exc:  # noqa: BLE001 - un recurso roto no detiene el lote
-            previous = failures.get(key) or {}
-            failures[key] = {"attempts": int(previous.get("attempts", 0)) + 1, "last_at": now(),
-                             "error": " ".join(str(exc).split())[:300]}
-            failed += 1
-            print(f"[fallo] {key}: {failures[key]['error']}")
-        state["failures"] = failures
-        state.update({"last_run": now(), "pending": total, "attempted": captured + failed,
-                      "captured": captured, "failed": failed, "last_result": "running"})
-        atomic_json(state_path, state)
+    open_proxy = OpenProxy(args.open_proxy_port)
+    try:
+        for item in pending:
+            provider, external_id = item["provider"], item["external_id"]
+            key = f"{provider}:{external_id}"
+            name = hashlib.sha256(key.encode()).hexdigest()[:32] + ".png"
+            destination = images / name
+            try:
+                capture_one(item, destination, args.image, Path(args.packages), args.proxy, args.timeout, open_proxy)
+                overrides[key] = f"/api/game-thumb/{name}"
+                atomic_json(overrides_path, overrides)
+                failures.pop(key, None)
+                captured += 1
+                print(f"[capturada] {key}")
+            except Exception as exc:  # noqa: BLE001 - un recurso roto no detiene el lote
+                previous = failures.get(key) or {}
+                failures[key] = {"attempts": int(previous.get("attempts", 0)) + 1, "last_at": now(),
+                                 "error": " ".join(str(exc).split())[:300]}
+                failed += 1
+                print(f"[fallo] {key}: {failures[key]['error']}")
+            state["failures"] = failures
+            state.update({"last_run": now(), "pending": total, "attempted": captured + failed,
+                          "captured": captured, "failed": failed, "last_result": "running"})
+            atomic_json(state_path, state)
+
+    finally:
+        open_proxy.close()
 
     state.update({"last_run": now(), "pending": max(0, total - captured),
                   "attempted": captured + failed, "captured": captured, "failed": failed,

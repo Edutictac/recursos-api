@@ -13,12 +13,14 @@ import sys
 from urllib.parse import urlsplit
 
 ALLOWED = {h.strip().lower() for h in os.environ.get("PROXY_ALLOW_HOSTS", "").split(",") if h.strip()}
+# Per als enllaços del professorat (qualsevol web pública): mai adreces privades ni locals.
+ANY_PUBLIC = os.environ.get("PROXY_ALLOW_ANY_PUBLIC") == "1"
 PORT = int(os.environ.get("PROXY_PORT", "8765"))
 MAX_HEADER = 64 * 1024
 
 
 def safe_address(host: str, port: int) -> tuple[str, int]:
-    if host.lower() not in ALLOWED:
+    if not ANY_PUBLIC and host.lower() not in ALLOWED:
         raise ValueError("host not allowed")
     infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     for family, kind, proto, _, address in infos:
@@ -107,7 +109,7 @@ class Server(socketserver.ThreadingTCPServer):
 
 
 if __name__ == "__main__":
-    if not ALLOWED:
+    if not ALLOWED and not ANY_PUBLIC:
         raise SystemExit("PROXY_ALLOW_HOSTS is empty")
     with Server(("127.0.0.1", PORT), Handler) as server:
         server.serve_forever()
