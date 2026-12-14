@@ -506,6 +506,7 @@ def list_submissions() -> list[dict]:
             "area": r["area"],
             "language": r["language"],
             "submitted_by": r["submitted_by"],
+            "created_at": r["created_at"],
         }
         for r in rows
     ]
@@ -538,6 +539,63 @@ def add_submission(payload: SubmissionIn, request: Request, response: Response) 
         "language": payload.language,
         "submitted_by": payload.name,
     }
+
+
+SUBMISSION_PROVIDER = "teacher-link"
+
+
+@app.post("/api/admin/submissions/{sub_id}")
+async def admin_submission_decision(sub_id: str, request: Request) -> dict:
+    """Accepta una proposta (passa al catàleg com a recurs) o la rebutja (s'esborra)."""
+    _, admin = get_session(request)
+    if not admin:
+        raise HTTPException(status_code=403, detail="admin required")
+    try:
+        data = await request.json()
+        if not isinstance(data, dict):
+            raise ValueError
+    except (ValueError, TypeError):
+        raise HTTPException(status_code=422, detail="invalid decision") from None
+    decision = data.get("decision")
+    if decision not in ("approve", "reject"):
+        raise HTTPException(status_code=422, detail="invalid decision")
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM submissions WHERE id = ?", (sub_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="submission not found")
+        if decision == "reject":
+            conn.execute("DELETE FROM submissions WHERE id = ?", (sub_id,))
+            return {"id": sub_id, "decision": "reject"}
+        url = (row["url"] or "").strip()
+        try:
+            parsed = urllib.parse.urlsplit(url)
+            valid = (parsed.scheme in ("http", "https") and bool(parsed.hostname)
+                     and not parsed.username and not parsed.password)
+        except ValueError:
+            valid = False
+        title = (row["title"] or "").strip()
+        if not valid or not title:
+            raise HTTPException(status_code=422, detail="submission has an invalid title or URL")
+        now = datetime.now(timezone.utc).isoformat()
+        language = (row["language"] or "").strip()
+        resource = Resource(
+            provider=SUBMISSION_PROVIDER, external_id=f"submission:{sub_id}",
+            title=title[:200], description=(row["notes"] or "").strip()[:2000],
+            author=(row["submitted_by"] or "").strip()[:120],
+            subject=(row["area"] or "").strip()[:80] or "General",
+            language=[language[:40]] if language else [],
+            resource_type="interactive", format="link", source_url=url, play_url=url,
+            metadata_json={"submission_id": sub_id},
+            created_at_source=row["created_at"] or now, updated_at_source=now,
+            indexed_at=now, last_synced_at=now, active=True,
+        )
+        values = resource.to_row()
+        conn.execute(
+            f"INSERT OR REPLACE INTO resources ({', '.join(values)}) VALUES ({', '.join(':' + k for k in values)})",
+            values,
+        )
+        conn.execute("DELETE FROM submissions WHERE id = ?", (sub_id,))
+    return {"id": sub_id, "decision": "approve", "external_id": resource.external_id}
 
 
 def _ensure_uid(request: Request, response: Response) -> tuple[str, bool]:
