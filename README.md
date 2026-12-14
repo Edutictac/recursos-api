@@ -289,3 +289,16 @@ admitidos siguen rechazándose antes de publicar. No requiere migración de dato
 Producción: perfil Docker, preservación de datos, desactivación de datos de
 prueba (`RECURSOS_SEED=0`), conexión con Commons y reversión en
 [PRODUCTION_LLIBRES.md](docs/PRODUCTION_LLIBRES.md).
+
+# Recursos afegits pel professorat
+
+`POST /api/teacher/links` publica immediatament al catàleg un enllaç HTTP o HTTPS
+d'un compte docent identificat (proveïdor `teacher-link`; el catàleg públic no
+exposa l'identificador intern del compte).
+
+`PATCH` i `DELETE /api/teacher/resources/{teacher-link|teacher-package}/{clau}`
+permeten al docent propietari, o a l'administració, canviar el títol, la descripció
+i (en els enllaços) l'URL, la matèria i l'idioma, o retirar el recurs del catàleg.
+
+`POST /api/admin/submissions/{id}` amb `{"decision": "approve"|"reject"}` passa al
+catàleg (com a `teacher-link`) o elimina un recurs afegit sense sessió.

@@ -46,7 +46,7 @@ def test_approve_moves_submission_to_catalogue(tmp_path, monkeypatch):
     assert item["author"] == "DMG"
     assert item["subject"] == "Conocimiento del Medio"
     assert item["language"] == ["va"]
-    assert item["external_id"] == f"submission:{key}"
+    assert item["external_id"] == f"teacher-link:{key}"
     assert admin.post(f"/api/admin/submissions/{key}", json={"decision": "approve"}).status_code == 404
 
 

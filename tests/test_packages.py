@@ -199,3 +199,19 @@ def test_download_rejects_tampered_names(tmp_path, monkeypatch):
     base = f"/api/packages/{item['package_id']}/"
     for name in ("0000000000000000.zip", "..%2f..%2fetc.zip", "index.html"):
         assert anonymous.get(base + name).status_code == 404
+
+
+def test_owner_renames_and_deletes_package_from_catalogue(tmp_path, monkeypatch):
+    main = load_main(tmp_path, monkeypatch)
+    teacher = client_for(main, "oidc:teacher-1")
+    other = client_for(main, "oidc:teacher-2")
+    item = upload(teacher, "a.html", b"<p>v1</p>").json()
+    package_id = item["package_id"]
+    edit = {"title": "Fraccions", "notes": "Per a 4t", "url": "javascript:ignored"}
+    assert other.patch(f"/api/teacher/resources/teacher-package/{package_id}", json=edit).status_code == 403
+    assert teacher.patch(f"/api/teacher/resources/teacher-package/{package_id}", json=edit).status_code == 200
+    saved = client_for(main).get("/api/resources", params={"provider": "teacher-package"}).json()["items"][0]
+    assert (saved["title"], saved["description"], saved["play_url"]) == ("Fraccions", "Per a 4t", item["play_url"])
+    assert teacher.delete(f"/api/teacher/resources/teacher-package/{package_id}").status_code == 204
+    assert client_for(main).get("/api/resources", params={"provider": "teacher-package"}).json()["total"] == 0
+    assert not list((tmp_path / "packages").glob("*"))

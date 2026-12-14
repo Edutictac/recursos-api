@@ -567,19 +567,14 @@ async def admin_submission_decision(sub_id: str, request: Request) -> dict:
             conn.execute("DELETE FROM submissions WHERE id = ?", (sub_id,))
             return {"id": sub_id, "decision": "reject"}
         url = (row["url"] or "").strip()
-        try:
-            parsed = urllib.parse.urlsplit(url)
-            valid = (parsed.scheme in ("http", "https") and bool(parsed.hostname)
-                     and not parsed.username and not parsed.password)
-        except ValueError:
-            valid = False
+        valid = _valid_link(url)
         title = (row["title"] or "").strip()
         if not valid or not title:
             raise HTTPException(status_code=422, detail="submission has an invalid title or URL")
         now = datetime.now(timezone.utc).isoformat()
         language = (row["language"] or "").strip()
         resource = Resource(
-            provider=SUBMISSION_PROVIDER, external_id=f"submission:{sub_id}",
+            provider=SUBMISSION_PROVIDER, external_id=f"teacher-link:{sub_id}",
             title=title[:200], description=(row["notes"] or "").strip()[:2000],
             author=(row["submitted_by"] or "").strip()[:120],
             subject=(row["area"] or "").strip()[:80] or "General",
@@ -662,6 +657,103 @@ teacher_packages = TeacherPackages(
     session=lambda request: get_session(request),
 )
 app.include_router(teacher_packages.router())
+
+
+@app.post("/api/teacher/links", status_code=201)
+def publish_teacher_link(payload: SubmissionIn, request: Request) -> dict:
+    uid = _require_teacher(request)
+    title, url = payload.title.strip(), payload.url.strip()
+    valid = _valid_link(url)
+    if not title or len(title) > 200 or len(url) > 2048 or not valid:
+        raise HTTPException(status_code=422, detail="invalid title or URL")
+    if rate_limited(_client_ip(request)):
+        raise HTTPException(status_code=429, detail="too many requests")
+    now = datetime.now(timezone.utc).isoformat()
+    key = secrets.token_urlsafe(12)
+    resource = Resource(provider="teacher-link", external_id=f"teacher-link:{key}",
+        title=title, description=payload.notes.strip()[:2000], author=payload.name.strip()[:120],
+        subject=payload.area.strip()[:80] or "General", language=[payload.language.strip()[:40]] if payload.language.strip() else [],
+        resource_type="interactive", format="link", source_url=url, play_url=url,
+        metadata_json={"owner_uid": uid}, created_at_source=now, updated_at_source=now,
+        indexed_at=now, last_synced_at=now, active=True)
+    row = resource.to_row()
+    with get_conn() as conn:
+        conn.execute(f"INSERT INTO resources ({', '.join(row)}) VALUES ({', '.join(':' + k for k in row)})", row)
+    return {"id": key}
+
+
+TEACHER_PROVIDERS = ("teacher-link", PACKAGE_PROVIDER)
+_TEACHER_KEY = re.compile(r"[A-Za-z0-9_-]{6,40}")
+
+
+def _valid_link(url: str) -> bool:
+    try:
+        parsed = urllib.parse.urlsplit(url)
+        return (parsed.scheme in ("http", "https") and bool(parsed.hostname)
+                and not parsed.username and not parsed.password and parsed.port != 0)
+    except ValueError:
+        return False
+
+
+def _teacher_resource(request: Request, provider: str, key: str):
+    """Recurs d'un docent que la sessió pot modificar: el seu o, per a administració, qualsevol."""
+    uid, admin = get_session(request)
+    if not admin and not uid.startswith("oidc:"):
+        raise HTTPException(status_code=401, detail="teacher authentication required")
+    if provider not in TEACHER_PROVIDERS or not _TEACHER_KEY.fullmatch(key):
+        raise HTTPException(status_code=404, detail="resource not found")
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM resources WHERE provider=? AND external_id=? AND active=1",
+                           (provider, f"{provider}:{key}")).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="resource not found")
+    metadata = json.loads(row["metadata_json"] or "{}")
+    if not admin and metadata.get("owner_uid") != uid:
+        raise HTTPException(status_code=403, detail="not the owner")
+    return row, uid, admin
+
+
+class TeacherResourceEditIn(BaseModel):
+    title: str
+    notes: str = ""
+    url: str = ""
+    area: str = ""
+    language: str = ""
+
+
+@app.patch("/api/teacher/resources/{provider}/{key}")
+def edit_teacher_resource(provider: str, key: str, payload: TeacherResourceEditIn, request: Request) -> dict:
+    row, _, _ = _teacher_resource(request, provider, key)
+    title = payload.title.strip()
+    if not title or len(title) > 200:
+        raise HTTPException(status_code=422, detail="invalid title")
+    now = datetime.now(timezone.utc).isoformat()
+    fields = {"title": title, "description": payload.notes.strip()[:2000],
+              "updated_at_source": now, "last_synced_at": now}
+    if provider == "teacher-link":
+        url = payload.url.strip()
+        if len(url) > 2048 or not _valid_link(url):
+            raise HTTPException(status_code=422, detail="invalid URL")
+        language = payload.language.strip()[:40]
+        fields.update({"source_url": url, "play_url": url,
+                       "subject": payload.area.strip()[:80] or "General",
+                       "language": json.dumps([language] if language else [], ensure_ascii=False)})
+    with get_conn() as conn:
+        conn.execute(f"UPDATE resources SET {', '.join(k + '=?' for k in fields)} WHERE id=?",
+                     (*fields.values(), row["id"]))
+    return {"provider": provider, "key": key}
+
+
+@app.delete("/api/teacher/resources/{provider}/{key}", status_code=204)
+def delete_teacher_resource(provider: str, key: str, request: Request) -> Response:
+    row, uid, admin = _teacher_resource(request, provider, key)
+    if provider == PACKAGE_PROVIDER:
+        teacher_packages.delete(uid, admin, key)
+    else:
+        with get_conn() as conn:
+            conn.execute("UPDATE resources SET active=0, last_synced_at=? WHERE id=?",
+                         (datetime.now(timezone.utc).isoformat(), row["id"]))
+    return Response(status_code=204)
 
 
 # --- Índice federado de recursos (búsqueda unificada) ---
@@ -936,9 +1028,9 @@ def list_resources(
         metadata = item.get("metadata_json") or {}
         item["owned"] = bool(teacher_sub) and (
             (item["provider"] == "edutictac-educrea" and item["external_id"] in owned_ids)
-            or (item["provider"] in ("teacher-upload", PACKAGE_PROVIDER) and metadata.get("owner_uid") == uid)
+            or (item["provider"] in ("teacher-upload", PACKAGE_PROVIDER, "teacher-link") and metadata.get("owner_uid") == uid)
         )
-        if item["provider"] == PACKAGE_PROVIDER:
+        if item["provider"] in (PACKAGE_PROVIDER, "teacher-link"):
             item["metadata_json"] = {key: metadata[key] for key in ("format", "scorm_version") if key in metadata}
     return {
         "total": len(indexed),
