@@ -76,3 +76,47 @@ def test_captured_thumbnail_is_applied_to_live_resources(tmp_path, monkeypatch):
     overrides.write_text(json.dumps({f'teacher-link:teacher-link:{key}': thumb, 'x:y': 'javascript:bad'}))
     item = anonymous.get('/api/resources', params={'provider': 'teacher-link'}).json()['items'][0]
     assert item['thumbnail_url'] == thumb
+
+
+class _FakeResponse:
+    def __init__(self, data, status=200):
+        self.status_code, self._data = status, data
+
+    def json(self):
+        return self._data
+
+
+def test_gemini_chat_is_rejected_and_app_gets_thumbnail(tmp_path, monkeypatch):
+    main = load_main(tmp_path, monkeypatch)
+    calls = []
+    answers = {'https://share.gemini.google/chat1': {'ok': False, 'reason': 'not_resource'},
+               'https://share.gemini.google/app1': {'ok': True, 'thumbnail': '/api/game-thumb/' + 'b' * 32 + '.png'}}
+
+    def fake_post(url, json, timeout):
+        calls.append(json)
+        return _FakeResponse(answers[json['url']])
+    monkeypatch.setattr(main.httpx, 'post', fake_post)
+    teacher = client_for(main, 'oidc:teacher-1')
+    rejected = teacher.post('/api/teacher/links', json={'title': 'Xat', 'url': 'https://share.gemini.google/chat1'})
+    assert rejected.status_code == 422 and rejected.json()['detail'] == 'gemini_chat_not_resource'
+    assert client_for(main).get('/api/resources', params={'provider': 'teacher-link'}).json()['total'] == 0
+    assert teacher.post('/api/teacher/links', json={'title': 'App', 'url': 'https://share.gemini.google/app1'}).status_code == 201
+    item = client_for(main).get('/api/resources', params={'provider': 'teacher-link'}).json()['items'][0]
+    assert item['thumbnail_url'] == '/api/game-thumb/' + 'b' * 32 + '.png'
+    key = item['external_id'].split(':', 1)[1]
+    changed = teacher.patch(f'/api/teacher/resources/teacher-link/{key}',
+                            json={'title': 'App', 'url': 'https://share.gemini.google/chat1'})
+    assert changed.status_code == 422
+    assert teacher.post('/api/teacher/links', json={'title': 'Web', 'url': 'https://example.org/joc'}).status_code == 201
+    assert [c['url'] for c in calls] == ['https://share.gemini.google/chat1', 'https://share.gemini.google/app1',
+                                          'https://share.gemini.google/chat1']
+
+
+def test_link_is_published_when_checker_is_down(tmp_path, monkeypatch):
+    main = load_main(tmp_path, monkeypatch)
+
+    def down(*args, **kwargs):
+        raise main.httpx.ConnectError('down')
+    monkeypatch.setattr(main.httpx, 'post', down)
+    teacher = client_for(main, 'oidc:teacher-1')
+    assert teacher.post('/api/teacher/links', json={'title': 'App', 'url': 'https://share.gemini.google/x'}).status_code == 201

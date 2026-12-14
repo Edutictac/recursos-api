@@ -302,3 +302,12 @@ i (en els enllaços) l'URL, la matèria i l'idioma, o retirar el recurs del cat�
 
 `POST /api/admin/submissions/{id}` amb `{"decision": "approve"|"reject"}` passa al
 catàleg (com a `teacher-link`) o elimina un recurs afegit sense sessió.
+
+## Comprovació dels enllaços de Gemini
+
+En publicar o editar un enllaç compartit de Gemini, l'API consulta el servei local
+`scripts/link-check-service.py` (unitat `recursos-link-check`, `127.0.0.1:8768`). El
+servei l'obri amb el Chromium aïllat (`capture-interactive.py`). Si és una conversa i no
+una aplicació, la publicació es rebutja amb `422 gemini_chat_not_resource`. Si és una
+aplicació, es publica amb la miniatura ja capturada. Si el servei no respon, es publica
+i la captura nocturna el revisa (i el marca com a «no és recurs» si cal).

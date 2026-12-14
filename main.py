@@ -668,9 +668,10 @@ def publish_teacher_link(payload: SubmissionIn, request: Request) -> dict:
         raise HTTPException(status_code=422, detail="invalid title or URL")
     if rate_limited(_client_ip(request)):
         raise HTTPException(status_code=429, detail="too many requests")
-    now = datetime.now(timezone.utc).isoformat()
     key = secrets.token_urlsafe(12)
-    resource = Resource(provider="teacher-link", external_id=f"teacher-link:{key}",
+    thumbnail = _check_link(url, f"teacher-link:teacher-link:{key}")
+    now = datetime.now(timezone.utc).isoformat()
+    resource = Resource(provider="teacher-link", external_id=f"teacher-link:{key}", thumbnail_url=thumbnail,
         title=title, description=payload.notes.strip()[:2000], author=payload.name.strip()[:120],
         subject=payload.area.strip()[:80] or "General", language=[payload.language.strip()[:40]] if payload.language.strip() else [],
         resource_type="interactive", format="link", source_url=url, play_url=url,
@@ -680,6 +681,42 @@ def publish_teacher_link(payload: SubmissionIn, request: Request) -> dict:
     with get_conn() as conn:
         conn.execute(f"INSERT INTO resources ({', '.join(row)}) VALUES ({', '.join(':' + k for k in row)})", row)
     return {"id": key}
+
+
+LINK_CHECK_URL = os.environ.get("RECURSOS_LINK_CHECK_URL", "http://127.0.0.1:8768/check")
+_THUMB_PATH = re.compile(r"/api/game-thumb/[a-f0-9]{32}\.png\Z")
+
+
+def _is_gemini_share(url: str) -> bool:
+    try:
+        parsed = urllib.parse.urlsplit(url)
+    except ValueError:
+        return False
+    host, path = (parsed.hostname or "").lower(), parsed.path or ""
+    return (host == "share.gemini.google"
+            or (host == "gemini.google.com" and path.startswith("/share/"))
+            or (host == "g.co" and path.startswith("/gemini/share/")))
+
+
+def _check_link(url: str, thumb_key: str) -> str:
+    """Comprova un enllaç compartit de Gemini abans de publicar-lo.
+
+    Una conversa compartida no és un recurs educatiu: es rebutja (422). Si és una
+    aplicació, retorna la miniatura ja capturada. Si el servei de comprovació no
+    respon, es publica igualment i la captura nocturna la tornarà a revisar.
+    """
+    if not LINK_CHECK_URL or not _is_gemini_share(url):
+        return ""
+    try:
+        response = httpx.post(LINK_CHECK_URL, json={"url": url, "key": thumb_key}, timeout=150)
+        data = response.json() if response.status_code == 200 else {}
+    except (httpx.HTTPError, ValueError) as exc:
+        logger.warning("link check unavailable: %s", exc.__class__.__name__)
+        return ""
+    if data.get("ok") is False and data.get("reason") == "not_resource":
+        raise HTTPException(status_code=422, detail="gemini_chat_not_resource")
+    thumbnail = str(data.get("thumbnail") or "")
+    return thumbnail if data.get("ok") is True and _THUMB_PATH.fullmatch(thumbnail) else ""
 
 
 TEACHER_PROVIDERS = ("teacher-link", PACKAGE_PROVIDER)
@@ -735,6 +772,9 @@ def edit_teacher_resource(provider: str, key: str, payload: TeacherResourceEditI
         if len(url) > 2048 or not _valid_link(url):
             raise HTTPException(status_code=422, detail="invalid URL")
         language = payload.language.strip()[:40]
+        if url != (row["play_url"] or ""):
+            # Enllaç nou: es comprova i la miniatura antiga ja no val.
+            fields["thumbnail_url"] = _check_link(url, f"teacher-link:teacher-link:{key}:{secrets.token_hex(4)}")
         fields.update({"source_url": url, "play_url": url,
                        "subject": payload.area.strip()[:80] or "General",
                        "language": json.dumps([language] if language else [], ensure_ascii=False)})
