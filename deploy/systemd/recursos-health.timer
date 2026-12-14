@@ -1,0 +1,10 @@
+[Unit]
+Description=Vigilància del Banc de recursos cada 30 minuts
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=30min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

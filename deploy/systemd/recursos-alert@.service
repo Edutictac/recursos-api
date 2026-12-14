@@ -1,0 +1,8 @@
+[Unit]
+Description=Avís de Telegram: ha fallat %i
+
+[Service]
+Type=oneshot
+User=samgua
+Group=samgua
+ExecStart=/opt/recursos-api/scripts/telegram-alert.sh "ERROR, ha fallat %i. Revisa: journalctl -u %i"

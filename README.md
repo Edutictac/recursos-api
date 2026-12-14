@@ -311,3 +311,13 @@ servei l'obri amb el Chromium aïllat (`capture-interactive.py`). Si és una con
 una aplicació, la publicació es rebutja amb `422 gemini_chat_not_resource`. Si és una
 aplicació, es publica amb la miniatura ja capturada. Si el servei no respon, es publica
 i la captura nocturna el revisa (i el marca com a «no és recurs» si cal).
+
+## Avisos (Telegram)
+
+Unitats en `deploy/systemd/` (instal·lades en `/etc/systemd/system/` del VPS):
+`recursos-alert@.service` avisa quan falla `recursos-link-check` o `recursos-sync`
+(`OnFailure=`); `recursos-health.timer` (cada 30 min, `scripts/recursos-health.py`)
+avisa si el servei de comprovació no respon, si la captura nocturna fa més de 26 h que
+no s'executa i, una sola vegada, de cada recurs publicat que no és educatiu (conversa de
+Gemini). Els dilluns envia un «tot OK». Prova: `scripts/recursos-health.py --test`.
+Les credencials es lligen de `~/.config/telegram-alert.env` (mai a la línia d'ordres).

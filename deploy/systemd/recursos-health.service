@@ -1,0 +1,9 @@
+[Unit]
+Description=Vigilància del Banc de recursos (comprovació d'enllaços, captura nocturna, recursos no educatius)
+OnFailure=recursos-alert@%n.service
+
+[Service]
+Type=oneshot
+User=samgua
+Group=samgua
+ExecStart=/opt/recursos-api/scripts/recursos-health.py

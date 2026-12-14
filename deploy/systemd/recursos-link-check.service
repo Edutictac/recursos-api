@@ -1,0 +1,24 @@
+[Unit]
+Description=Comprovacio d'enllacos de Gemini abans de publicar-los al Banc de recursos
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+User=samgua
+Group=samgua
+WorkingDirectory=/opt/recursos-api
+Environment=LINK_CHECK_PORT=8768
+Environment=LINK_CHECK_PROXY_PORT=8769
+Environment=RECURSOS_GAME_THUMB_DIR=/var/lib/recursos-api/game-images
+ExecStart=/opt/recursos-api/.venv/bin/python /opt/recursos-api/scripts/link-check-service.py
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/recursos-api/game-images
+ProtectHome=true
+MemoryMax=256M
+
+[Install]
+WantedBy=multi-user.target
