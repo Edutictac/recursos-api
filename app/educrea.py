@@ -1,16 +1,20 @@
 """EduCrea HTML publications: reviewed, self-contained activities.
 
 EduCrea builds one inert HTML file with its styles, scripts, data and images
-already inlined. The Banc never accepts arbitrary project files or remote
-resources; it stores the exact revision an administrator approves.
+already inlined, and may add the same resource in other formats (PDF, Word,
+SCORM...). Only the names in FORMATS are accepted; they are always served as
+downloads. The Banc never accepts arbitrary project files or remote resources;
+it stores the exact revision an administrator approves.
 """
 from __future__ import annotations
 
 import hashlib
+import html as html_escape
 import json
 import os
 import re
 import secrets
+import unicodedata
 import zipfile
 from datetime import datetime, timezone
 from io import BytesIO
@@ -23,15 +27,30 @@ from .models import Resource
 from .taxonomy import AREAS, STAGES, normalize_tag
 
 PROVIDER = "edutictac-educrea"
-MAX_UPLOAD = 12 * 1024 * 1024
+MAX_UPLOAD = 5 * 1024 * 1024  # same as client_max_body_size for this route
 MAX_HTML = 8 * 1024 * 1024
+MAX_FORMAT = 5 * 1024 * 1024
+PDF, ZIP, HTML = "application/pdf", "application/zip", "text/html; charset=utf-8"
+DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+MAGIC = {PDF: b"%PDF-", ZIP: b"PK\x03\x04", DOCX: b"PK\x03\x04", HTML: b"<!doctype html"}
+# Name inside the package -> media type and label. The order is the one shown to people.
+FORMATS = {
+    "ficha.pdf": (PDF, {"es": "PDF", "ca": "PDF", "en": "PDF"}),
+    "ficha-alumnado.pdf": (PDF, {"es": "PDF alumnado", "ca": "PDF alumnat", "en": "Student PDF"}),
+    "ficha.docx": (DOCX, {"es": "Word", "ca": "Word", "en": "Word"}),
+    "actividad.pdf": (PDF, {"es": "PDF del cuestionario", "ca": "PDF del qüestionari", "en": "Quiz PDF"}),
+    "tarjetas.pdf": (PDF, {"es": "PDF de tarjetas", "ca": "PDF de targetes", "en": "Cards PDF"}),
+    "scorm.zip": (ZIP, {"es": "SCORM", "ca": "SCORM", "en": "SCORM"}),
+    "actividad.zip": (ZIP, {"es": "HTML (ZIP)", "ca": "HTML (ZIP)", "en": "HTML (ZIP)"}),
+    "ficha.html": (HTML, {"es": "HTML", "ca": "HTML", "en": "HTML"}),
+}
 ID = re.compile(r"[a-f0-9]{32}\Z")
 ACTIVITY = re.compile(r"[a-zA-Z0-9-]{1,100}\Z")
 TOKEN = re.compile(r"[a-zA-Z0-9:_-]{16,100}\Z")
 OWNER_SUB = re.compile(r"[a-zA-Z0-9:_-]{1,100}\Z")
 LANGUAGE = re.compile(r"[a-zA-Z-]{2,12}\Z")
 TEMPLATE = re.compile(r"[a-z_]{1,40}\Z")
-CSP = ("sandbox allow-scripts; default-src 'none'; style-src 'unsafe-inline'; "
+CSP = ("sandbox allow-scripts allow-downloads; default-src 'none'; style-src 'unsafe-inline'; "
        "script-src 'unsafe-inline'; img-src data:; media-src data:; font-src data:; "
        "base-uri 'none'; form-action 'none'; frame-ancestors *")
 EXTERNAL_TAG = re.compile(r"<(?:script|link|img|audio|video|source|iframe)\b[^>]*(?:src|href)\s*=\s*[\"'](?!data:)[^\"']+", re.I)
@@ -59,21 +78,25 @@ def unpack(raw):
     try:
         archive = zipfile.ZipFile(BytesIO(raw))
         infos = archive.infolist()
-        if len(infos) > 4:
+        if len(infos) > 2 + len(FORMATS) or sum(entry.file_size for entry in infos) > 8 * MAX_UPLOAD:
             fail()
         files = {}
         for entry in infos:
             name = entry.filename
-            if name in files or name not in {"banc.json", "index.html"} or entry.file_size > MAX_HTML:
+            limit = MAX_FORMAT if name in FORMATS else MAX_HTML
+            if name in files or name not in {"banc.json", "index.html", *FORMATS} or entry.file_size > limit:
                 fail()
             if entry.flag_bits & 1 or entry.compress_type not in (0, 8):
                 fail()
             with archive.open(entry) as stream:
-                files[name] = stream.read(MAX_HTML + 1)
+                files[name] = stream.read(limit + 1)
             if len(files[name]) != entry.file_size:
                 fail()
-        if set(files) != {"banc.json", "index.html"}:
+        if not {"banc.json", "index.html"} <= set(files):
             fail()
+        for name, data in files.items():
+            if name in FORMATS and not data[:20].lower().startswith(MAGIC[FORMATS[name][0]].lower()):
+                fail()
         return files
     except (zipfile.BadZipFile, RuntimeError, OSError, ValueError):
         fail()
@@ -116,7 +139,26 @@ def compile_publication(raw):
         "subject": canonical_area(text(metadata, "subject", 120)),
         "educational_stage": canonical_stage(text(metadata, "educational_stage", 120)),
     }
-    return clean, html.encode("utf-8")
+    extra = {name: files[name] for name in FORMATS if name in files}
+    clean["formats"] = list(extra)
+    return clean, html.encode("utf-8"), extra
+
+
+def slug(title):
+    plain = unicodedata.normalize("NFKD", title).encode("ascii", "ignore").decode().lower()
+    return re.sub(r"[^a-z0-9]+", "-", plain).strip("-")[:60].strip("-") or "recurs"
+
+
+def with_downloads(page, language, names):
+    """Worksheets are opened from a shared link: show their other formats on top (never printed)."""
+    lang = {"va": "ca"}.get(language, language)
+    links = "".join(f'<a href="files/{name}" style="color:#0f5e5a;font-weight:600">{html_escape.escape(FORMATS[name][1].get(lang, FORMATS[name][1]["es"]))}</a>'
+                    for name in names)
+    label = {"ca": "Descarrega:", "en": "Download:"}.get(lang, "Descargar:")
+    bar = ('<style>@media print{.banc-files{display:none!important}}</style><nav class="banc-files" style="display:flex;flex-wrap:wrap;'
+           'gap:.4rem 1.1rem;justify-content:center;padding:.7rem 1rem;background:#fffdf5;border-bottom:1px solid #d8dfd6;'
+           f'font:15px/1.5 system-ui,sans-serif;color:#15232f"><span>{label}</span>{links}</nav>').encode()
+    return re.sub(rb"<body[^>]*>", lambda match: match.group(0) + bar, page, count=1, flags=re.I)
 
 
 class EduCreaPublications:
@@ -139,7 +181,10 @@ class EduCreaPublications:
               metadata TEXT NOT NULL, html BLOB, pending_html BLOB, feedback TEXT NOT NULL,
               updated_at TEXT NOT NULL, reviewed_by TEXT NOT NULL DEFAULT '',
               approved_revision INTEGER NOT NULL DEFAULT 0, UNIQUE(owner, activity_id));
-              CREATE INDEX IF NOT EXISTS idx_educrea_status ON educrea_activities(status, updated_at);""")
+              CREATE INDEX IF NOT EXISTS idx_educrea_status ON educrea_activities(status, updated_at);
+              CREATE TABLE IF NOT EXISTS educrea_files (
+              activity_id TEXT NOT NULL, revision INTEGER NOT NULL, name TEXT NOT NULL, data BLOB NOT NULL,
+              PRIMARY KEY (activity_id, revision, name));""")
             columns = {row["name"] for row in db.execute("PRAGMA table_info(educrea_activities)")}
             if "owner_sub" not in columns:
                 db.execute("ALTER TABLE educrea_activities ADD COLUMN owner_sub TEXT NOT NULL DEFAULT ''")
@@ -169,6 +214,12 @@ class EduCreaPublications:
         # Under /api/ on purpose: the Banc service worker never caches it, so withdrawals and new versions show at once.
         return self.url(key)
 
+    def formats(self, db, key, revision):
+        rows = {row["name"]: row["size"] for row in db.execute(
+            "SELECT name,length(data) AS size FROM educrea_files WHERE activity_id=? AND revision=?", (key, revision))}
+        return [{"name": name, "labels": FORMATS[name][1], "size": rows[name],
+                 "url": self.base + "/api/educrea/public/" + key + "/files/" + name} for name in FORMATS if name in rows]
+
     def result(self, row):
         return {"id": row["id"], "revision": row["revision"], "status": row["status"],
                 "feedback": row["feedback"], "published": bool(row["html"]),
@@ -186,7 +237,7 @@ class EduCreaPublications:
 
     def submit(self, actor, activity_id, raw, expected, owner_sub=""):
         key, digest = self.key(actor, activity_id), hashlib.sha256(raw).hexdigest()
-        metadata, html = compile_publication(raw)
+        metadata, html, extra = compile_publication(raw)
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             old = db.execute("SELECT * FROM educrea_activities WHERE id=?", (key,)).fetchone()
@@ -194,10 +245,13 @@ class EduCreaPublications:
                 return self.result(old)
             if expected != f'"{old["revision"] if old else 0}"':
                 fail("publication_conflict", 412)
-            size = len(html)
+            size = len(html) + sum(map(len, extra.values()))
             total = db.execute("SELECT coalesce(sum(length(html)+length(coalesce(pending_html,''))),0) FROM educrea_activities WHERE id!=?", (key,)).fetchone()[0]
+            total += db.execute("SELECT coalesce(sum(length(data)),0) FROM educrea_files WHERE activity_id!=?", (key,)).fetchone()[0]
             owned = db.execute("SELECT count(*) FROM educrea_activities WHERE owner=? AND status!='cancelled' AND id!=?", (actor, key)).fetchone()[0]
             owner_bytes = db.execute("SELECT coalesce(sum(length(html)+length(coalesce(pending_html,''))),0) FROM educrea_activities WHERE owner=? AND id!=?", (actor, key)).fetchone()[0]
+            owner_bytes += db.execute("""SELECT coalesce(sum(length(f.data)),0) FROM educrea_files f
+              JOIN educrea_activities a ON a.id=f.activity_id WHERE a.owner=? AND a.id!=?""", (actor, key)).fetchone()[0]
             if total + size > self.global_limit or owner_bytes + size > 200 * 1024 * 1024 or owned >= 50:
                 fail("publication_limit", 413)
             revision = old["revision"] + 1 if old else 1
@@ -211,6 +265,10 @@ class EduCreaPublications:
               feedback='',updated_at=excluded.updated_at,reviewed_by=''""",
               (key, actor, owner_sub, activity_id, revision, digest, json.dumps(metadata),
                old["html"] if old else None, html, now))
+            # Drop the files of a pending revision that this one replaces; the public ones stay until it is approved.
+            db.execute("DELETE FROM educrea_files WHERE activity_id=? AND revision!=?", (key, old["approved_revision"] if old else 0))
+            db.executemany("INSERT INTO educrea_files (activity_id,revision,name,data) VALUES (?,?,?,?)",
+                           [(key, revision, name, data) for name, data in extra.items()])
             if self.auto_publish:
                 self.publish(db, self.row(db, key))
             return self.result(self.row(db, key))
@@ -225,6 +283,7 @@ class EduCreaPublications:
             db.execute("""UPDATE educrea_activities SET status='cancelled',revision=revision+1,
               pending_html=NULL,html=NULL,approved_revision=0,updated_at=?,reviewed_by='' WHERE id=?""",
                        (datetime.now(timezone.utc).isoformat(), key))
+            db.execute("DELETE FROM educrea_files WHERE activity_id=?", (key,))
             db.execute("UPDATE resources SET active=0 WHERE provider=? AND external_id=?", (PROVIDER, key))
             return self.result(self.row(db, key))
 
@@ -239,6 +298,8 @@ class EduCreaPublications:
         db.execute("""UPDATE educrea_activities SET status='approved',html=?,pending_html=NULL,
           approved_revision=?,updated_at=?,reviewed_by=?,feedback='' WHERE id=?""",
                    (html, revision, now, "admin", row["id"]))
+        db.execute("DELETE FROM educrea_files WHERE activity_id=? AND revision!=?", (row["id"], revision))
+        downloads = self.formats(db, row["id"], revision)
         url = self.url(row["id"])
         resource = Resource(
             provider=PROVIDER, external_id=row["id"], title=metadata["title"],
@@ -247,7 +308,7 @@ class EduCreaPublications:
             resource_type="interactive", format="educrea", subject=metadata.get("subject", "General"),
             educational_stage=stage, educational_level=[stage] if stage else [],
             play_url=url, source_url=url,
-            metadata_json={"template": metadata["template"], "revision": revision},
+            metadata_json={"template": metadata["template"], "revision": revision, "downloads": downloads},
             indexed_at=now, last_synced_at=now,
         ).to_row()
         columns = list(resource)
@@ -275,6 +336,8 @@ class EduCreaPublications:
                   html=CASE WHEN ? THEN NULL ELSE html END,approved_revision=CASE WHEN ? THEN 0 ELSE approved_revision END,
                   feedback=?,updated_at=?,reviewed_by='admin' WHERE id=?""",
                            (live, live, feedback.strip(), datetime.now(timezone.utc).isoformat(), key))
+                db.execute("DELETE FROM educrea_files WHERE activity_id=? AND revision!=?",
+                           (key, 0 if live else row["approved_revision"]))
                 if live:
                     db.execute("UPDATE resources SET active=0 WHERE provider=? AND external_id=?", (PROVIDER, key))
             return self.result(self.row(db, key))
@@ -357,13 +420,36 @@ class EduCreaPublications:
             if not ID.fullmatch(key):
                 fail("not_found", 404)
             with self.connect() as db:
-                row = db.execute("SELECT html FROM educrea_activities WHERE id=? AND html IS NOT NULL AND status!='cancelled'", (key,)).fetchone()
+                row = db.execute("SELECT html,metadata,approved_revision FROM educrea_activities WHERE id=? AND html IS NOT NULL AND status!='cancelled'", (key,)).fetchone()
+                names = [item["name"] for item in self.formats(db, key, row["approved_revision"])] if row else []
             if not row:
                 fail("not_found", 404)
-            return Response(row["html"], media_type="text/html; charset=utf-8", headers={
+            body, metadata = row["html"], json.loads(row["metadata"])
+            # Activities go straight to students, so their downloads are only listed in the catalogue.
+            if names and metadata["template"] in ("ficha", "calculo"):
+                body = with_downloads(body, metadata["language"], names)
+            return Response(body, media_type="text/html; charset=utf-8", headers={
                 "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
                 "Referrer-Policy": "no-referrer", "Content-Security-Policy": CSP,
                 "Cross-Origin-Resource-Policy": "cross-origin",
+            })
+
+        @router.get("/api/educrea/public/{key}/files/{name}")
+        def public_file(key: str, name: str):
+            if not ID.fullmatch(key) or name not in FORMATS:
+                fail("not_found", 404)
+            with self.connect() as db:
+                row = db.execute("""SELECT f.data,a.metadata FROM educrea_files f JOIN educrea_activities a
+                  ON a.id=f.activity_id AND a.approved_revision=f.revision
+                  WHERE a.id=? AND f.name=? AND a.html IS NOT NULL AND a.status!='cancelled'""", (key, name)).fetchone()
+            if not row:
+                fail("not_found", 404)
+            title, (stem, extension) = slug(json.loads(row["metadata"])["title"]), name.rsplit(".", 1)
+            suffix = "" if stem in ("ficha", "actividad") else "-" + stem
+            return Response(row["data"], media_type=FORMATS[name][0], headers={
+                "Content-Disposition": f'attachment; filename="{title}{suffix}.{extension}"',
+                "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
+                "Referrer-Policy": "no-referrer", "Content-Security-Policy": "sandbox; default-src 'none'",
             })
 
         return router

@@ -200,3 +200,64 @@ def test_teacher_publishes_directly_with_short_share_link_and_admin_can_take_it_
     assert down.status_code == 200 and down.json()["status"] == "returned" and down.json()["share_url"] is None
     assert TestClient(module.app).get(f"/api/educrea/public/{key}/index.html").status_code == 404
     assert client.get("/api/resources?provider=edutictac-educrea").json()["items"] == []
+
+
+def with_formats(files, template="ficha", title="L'hort de l'escola"):
+    raw = io.BytesIO(package(title=title))
+    with zipfile.ZipFile(raw, "a", zipfile.ZIP_DEFLATED) as archive:
+        meta = json.loads(archive.read("banc.json"))
+        page = archive.read("index.html")
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("banc.json", json.dumps({**meta, "template": template}))
+        archive.writestr("index.html", page)
+        for name, data in files.items():
+            archive.writestr(name, data)
+    return out.getvalue()
+
+
+def test_a_publication_offers_its_other_formats(direct):
+    module, client = direct
+    route = f"/api/integrations/educrea/activities/{ACTIVITY}"
+    files = {"scorm.zip": b"PK\x03\x04scorm", "ficha.docx": b"PK\x03\x04word", "ficha.pdf": b"%PDF-1.7 one"}
+    first = client.post(route, content=with_formats(files), headers={"If-Match": '"0"'})
+    assert first.status_code == 200, first.text
+    key = first.json()["id"]
+    assert first.json()["formats"] == ["ficha.pdf", "ficha.docx", "scorm.zip"]
+    downloads = client.get("/api/resources?provider=edutictac-educrea").json()["items"][0]["metadata_json"]["downloads"]
+    assert [item["labels"]["ca"] for item in downloads] == ["PDF", "Word", "SCORM"]
+    reader = TestClient(module.app)
+    pdf = reader.get(downloads[0]["url"].replace("http://testserver", ""))
+    assert pdf.content == b"%PDF-1.7 one" and pdf.headers["content-type"] == "application/pdf"
+    assert pdf.headers["content-disposition"] == 'attachment; filename="l-hort-de-l-escola.pdf"'
+    assert "sandbox" in pdf.headers["content-security-policy"]
+    page = reader.get(f"/api/educrea/public/{key}/index.html")
+    assert 'href="files/ficha.pdf"' in page.text and "Descarrega:" in page.text and "@media print" in page.text
+    assert reader.get(f"/api/educrea/public/{key}/files/tarjetas.pdf").status_code == 404
+    assert reader.get(f"/api/educrea/public/{key}/files/banc.json").status_code == 404
+    # a new version replaces every file; an activity does not show the downloads to students
+    second = client.post(route, content=with_formats({"ficha.pdf": b"%PDF-1.7 two"}, "bateria"), headers={"If-Match": '"1"'})
+    assert reader.get(f"/api/educrea/public/{key}/files/ficha.pdf").content == b"%PDF-1.7 two"
+    assert reader.get(f"/api/educrea/public/{key}/files/scorm.zip").status_code == 404
+    assert "files/ficha.pdf" not in reader.get(f"/api/educrea/public/{key}/index.html").text
+    assert client.delete(route, headers={"If-Match": f'"{second.json()["revision"]}"'}).status_code == 200
+    assert reader.get(f"/api/educrea/public/{key}/files/ficha.pdf").status_code == 404
+    with module.get_conn() as db:
+        assert db.execute("SELECT count(*) FROM educrea_files").fetchone()[0] == 0
+
+
+def test_formats_wait_for_review_and_must_be_what_they_say(api):
+    module, client = api
+    route = f"/api/integrations/educrea/activities/{ACTIVITY}"
+    for bad in ({"ficha.pdf": b"<html>no"}, {"otro.pdf": b"%PDF-1.7"}, {"scorm.zip": b"%PDF-1.7"}):
+        assert client.post(route, content=with_formats(bad), headers={"If-Match": '"0"'}).status_code == 422
+    key = client.post(route, content=with_formats({"ficha.pdf": b"%PDF-1.7 one"}), headers={"If-Match": '"0"'}).json()["id"]
+    path = f"/api/educrea/public/{key}/files/ficha.pdf"
+    assert client.get(path).status_code == 404
+    review(client, key)
+    assert client.get(path).content == b"%PDF-1.7 one"
+    client.post(route, content=with_formats({"ficha.pdf": b"%PDF-1.7 two"}), headers={"If-Match": '"1"'})
+    assert client.get(path).content == b"%PDF-1.7 one"  # still the approved one
+    client.post(f"/api/internal/educrea/reviews/{key}", headers={"Authorization": "Bearer synthetic-review-token",
+                "If-Match": '"2"'}, json={"decision": "return", "feedback": "Canvis"})
+    assert client.get(path).content == b"%PDF-1.7 one"
