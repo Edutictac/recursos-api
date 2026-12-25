@@ -48,12 +48,15 @@ from app import config, oidc
 from app.catalog_import import import_catalog
 from app.export import export_catalog
 from app.db import init_index_schema
-from app.httpclient import get_bytes, get_json_with_headers
+from app.httpclient import get_json_with_headers
 from app.models import Resource
 from app.books import Publications
 from app.educrea import CSP, EduCreaPublications
 from app.packages import PROVIDER as PACKAGE_PROVIDER, TeacherPackages
+from app.play_ingest import PlayIngest
 from app.providers.eduhoot import EduHootProvider
+from app.student_identities import StudentIdentities, clean_public_code, student_uid
+from app.thumbnails import Thumbnails
 
 DB_PATH = os.environ.get("RECURSOS_DB", "/var/lib/recursos-api/recursos.db")
 SESSION_SECRET = os.environ.get("RECURSOS_SECRET", "")
@@ -322,8 +325,7 @@ def central_identity(request: Request) -> tuple[str, bool, str] | None:
         admin = data.get("role") == "administrador" or oidc.is_admin_sub(sub)
         result = (f"oidc:{sub}", admin, str(data.get("display_name") or ""))
     elif data.get("kind") == "student" and data.get("id") and data.get("public_code"):
-        public_code = re.sub(r"[^A-Z0-9]+", "", str(data["public_code"]).upper())[:12]
-        result = (f"student:{public_code}:{data['id']}", False, "")
+        result = (student_uid(clean_public_code(data["public_code"]), data["id"]), False, "")
     if len(_central_cache) > 1000:
         _central_cache.clear()
     _central_cache[key] = (now + CENTRAL_CACHE_SECONDS, result)
@@ -434,56 +436,6 @@ class SubmissionIn(BaseModel):
     area: str = "General"
     language: str = ""
     name: str = ""
-
-
-class StudentLoginIn(BaseModel):
-    public_code: str
-    pin: str
-
-
-class StudentBatchIn(BaseModel):
-    count: int
-    pin_length: int = 4
-
-
-class PinRegenerateIn(BaseModel):
-    pin_length: int = 4
-
-
-class ActivityAssignmentIn(BaseModel):
-    group_id: str
-    app_id: str
-    activity_id: str
-    title: str = ""
-
-
-class PlayResourceMetadataIn(BaseModel):
-    title: str
-    description: str = ""
-    type: str
-    language: str = "es"
-    subject: str = ""
-    educational_stage: str = ""
-    tags: list[str] = []
-    license: str = "CC BY-SA"
-    author_pseudonym: str = ""
-
-
-class PlayResourcePackageIn(BaseModel):
-    format: str = "h5p"
-    delivery: str = "download_url"
-
-
-class PlayResourcePublishIn(BaseModel):
-    contract_version: str
-    external_id: str
-    version: str
-    idempotency_key: str
-    metadata: PlayResourceMetadataIn
-    visibility: str
-    canonical_url: str
-    download_url: str
-    package: PlayResourcePackageIn
 
 
 # --- Endpoints ---
@@ -1055,7 +1007,7 @@ def list_resources(
     indexed.sort(key=lambda resource: resource.title.lower())
     page = indexed[offset:offset + limit]
     items = [resource.to_dict() for resource in page]
-    overrides = image_overrides()
+    overrides = thumbnails.image_overrides()
     for item in items:
         if not item.get("thumbnail_url"):
             item["thumbnail_url"] = overrides.get(f"{item['provider']}:{item['external_id']}", "")
@@ -1158,261 +1110,18 @@ async def export_catalog_endpoint(request: Request) -> dict:
     return export_catalog(out_dir=EXPORT_CATALOG_DIR)
 
 
-# --- Ingesta server-to-server de EduTicTac Play ---
+# --- EduTicTac Play, miniatures ---
 
-PLAY_PROVIDER = "edutictac-play"
-PLAY_TYPES = {"multiple-choice", "true-false", "memory", "matching", "classify", "ordering",
-              "fill-blanks", "find-words", "drag-text", "mark-words", "dialog-cards", "crossword", "compound"}
+play_ingest = PlayIngest(get_conn)
+app.include_router(play_ingest.router())
 
-
-def _require_play_ingest(request: Request) -> None:
-    expected = config.PLAY_INGEST_TOKEN
-    if not expected:
-        raise HTTPException(status_code=503, detail="Play integration is not configured")
-    authorization = request.headers.get("Authorization", "")
-    token = authorization[7:].strip() if authorization.lower().startswith("bearer ") else ""
-    if not token or not compare_digest(token, expected):
-        raise HTTPException(status_code=401, detail="Play integration authentication required")
-
-
-def _play_url(value: str, field: str) -> str:
-    try:
-        parsed = urllib.parse.urlsplit(value)
-        hostname = (parsed.hostname or "").lower()
-        port = parsed.port or (80 if parsed.scheme == "http" else 443)
-        public = urllib.parse.urlsplit(config.PLAY_PUBLIC_URL)
-        public_port = public.port or 80
-    except ValueError:
-        raise HTTPException(status_code=400, detail=f"{field} is not a valid URL")
-    configured_http = (
-        parsed.scheme == public.scheme == "http"
-        and bool(public.hostname)
-        and hostname == public.hostname.lower()
-        and port == public_port
-        and not (public.username or public.password or public.query or public.fragment)
-    )
-    local_http = parsed.scheme == "http" and (
-        hostname in {"localhost", "127.0.0.1"} or configured_http
-    )
-    if (parsed.scheme != "https" and not local_http) or parsed.username or parsed.password or not parsed.hostname:
-        raise HTTPException(status_code=400, detail=f"{field} must be an HTTPS URL")
-    if hostname not in config.PLAY_ALLOWED_HOSTS:
-        raise HTTPException(status_code=400, detail=f"{field} host is not allowed")
-    return value[:2000]
-
-
-def _play_resource_payload(payload: PlayResourcePublishIn, activity_id: str) -> dict:
-    expected_external_id = f"{PLAY_PROVIDER}:{activity_id}"
-    if payload.external_id != expected_external_id:
-        raise HTTPException(status_code=400, detail="external_id does not match activity id")
-    if payload.contract_version != "1":
-        raise HTTPException(status_code=400, detail="unsupported contract_version")
-    if payload.visibility != "public":
-        raise HTTPException(status_code=400, detail="only public activities can be indexed")
-    if payload.metadata.type not in PLAY_TYPES:
-        raise HTTPException(status_code=400, detail="unsupported Play activity type")
-    if payload.package.format != "h5p" or payload.package.delivery != "download_url":
-        raise HTTPException(status_code=400, detail="unsupported H5P package delivery")
-    if not payload.metadata.title.strip() or len(payload.metadata.title) > 200:
-        raise HTTPException(status_code=400, detail="invalid activity title")
-    if not payload.idempotency_key.startswith(f"{expected_external_id}:"):
-        raise HTTPException(status_code=400, detail="invalid idempotency key")
-    if len(payload.version) > 128 or len(payload.idempotency_key) > 256:
-        raise HTTPException(status_code=400, detail="version metadata is too long")
-    if len(payload.metadata.tags) > 20 or any(len(tag) > 80 for tag in payload.metadata.tags):
-        raise HTTPException(status_code=400, detail="too many or too-long tags")
-    now = datetime.now(timezone.utc).isoformat()
-    metadata = payload.metadata.model_dump()
-    return {
-        "provider": PLAY_PROVIDER,
-        "external_id": expected_external_id,
-        "title": payload.metadata.title.strip()[:200],
-        "description": payload.metadata.description.strip()[:2000],
-        "author": payload.metadata.author_pseudonym.strip()[:120],
-        "license": payload.metadata.license.strip()[:80],
-        "license_known": 1 if payload.metadata.license.strip() else 0,
-        "language": json.dumps([payload.metadata.language.strip()[:12] or "es"], ensure_ascii=False),
-        "resource_type": "interactive",
-        "format": "h5p",
-        "subject": payload.metadata.subject.strip()[:120],
-        "educational_stage": payload.metadata.educational_stage.strip()[:120],
-        "educational_level": "[]",
-        "tags": json.dumps(payload.metadata.tags, ensure_ascii=False),
-        "source_url": payload.canonical_url,
-        "play_url": payload.canonical_url,
-        "download_url": payload.download_url,
-        "reuse_url": payload.download_url,
-        "thumbnail_url": "",
-        "metadata_json": json.dumps({"contract": payload.contract_version, "version": payload.version, "idempotency_key": payload.idempotency_key, **metadata}, ensure_ascii=False),
-        "created_at_source": now,
-        "updated_at_source": now,
-        "indexed_at": now,
-        "last_synced_at": now,
-        "active": 1,
-    }
-
-
-@app.post("/api/integrations/recursos/activities/{activity_id}/publish")
-def publish_play_activity(activity_id: str, payload: PlayResourcePublishIn, request: Request) -> dict:
-    _require_play_ingest(request)
-    canonical_url = _play_url(payload.canonical_url, "canonical_url")
-    download_url = _play_url(payload.download_url, "download_url")
-    payload = payload.model_copy(update={"canonical_url": canonical_url, "download_url": download_url})
-    row = _play_resource_payload(payload, activity_id)
-    with get_conn() as conn:
-        previous = conn.execute(
-            "SELECT id, active, metadata_json FROM resources WHERE provider = ? AND external_id = ?",
-            (PLAY_PROVIDER, row["external_id"]),
-        ).fetchone()
-        previous_metadata = json.loads(previous["metadata_json"] or "{}") if previous else {}
-        previous_key = previous_metadata.get("idempotency_key")
-        if previous and previous_key == payload.idempotency_key and previous["active"]:
-            status = "published"
-            resource_id = previous["id"]
-        else:
-            columns = ", ".join(row)
-            placeholders = ", ".join(f":{key}" for key in row)
-            conn.execute(
-                f"INSERT INTO resources ({columns}) VALUES ({placeholders}) "
-                "ON CONFLICT(provider, external_id) DO UPDATE SET "
-                + ", ".join(f"{key} = excluded.{key}" for key in row if key not in {"provider", "external_id", "indexed_at", "created_at_source"}),
-                row,
-            )
-            saved = conn.execute(
-                "SELECT id FROM resources WHERE provider = ? AND external_id = ?",
-                (PLAY_PROVIDER, row["external_id"]),
-            ).fetchone()
-            resource_id = saved["id"]
-            status = "updated" if previous else "published"
-    return {"resource_id": row["external_id"], "database_id": resource_id, "canonical_url": row["canonical_url"] if "canonical_url" in row else canonical_url, "status": status, "version": payload.version}
-
-
-@app.get("/api/integrations/recursos/activities/{activity_id}")
-def get_play_activity(activity_id: str, request: Request) -> dict:
-    _require_play_ingest(request)
-    external_id = f"{PLAY_PROVIDER}:{activity_id}"
-    with get_conn() as conn:
-        row = conn.execute(
-            "SELECT id, active, metadata_json, play_url FROM resources WHERE provider = ? AND external_id = ?",
-            (PLAY_PROVIDER, external_id),
-        ).fetchone()
-    if not row:
-        raise HTTPException(status_code=404, detail="activity not found")
-    metadata = json.loads(row["metadata_json"] or "{}")
-    return {"resource_id": external_id, "database_id": row["id"], "canonical_url": row["play_url"], "status": "published" if row["active"] else "unpublished", "version": metadata.get("version", "")}
-
-
-@app.post("/api/integrations/recursos/activities/{activity_id}/unpublish")
-def unpublish_play_activity(activity_id: str, request: Request) -> dict:
-    _require_play_ingest(request)
-    external_id = f"{PLAY_PROVIDER}:{activity_id}"
-    with get_conn() as conn:
-        result = conn.execute(
-            "UPDATE resources SET active = 0, updated_at_source = ? WHERE provider = ? AND external_id = ?",
-            (datetime.now(timezone.utc).isoformat(), PLAY_PROVIDER, external_id),
-        )
-    if not result.rowcount:
-        raise HTTPException(status_code=404, detail="activity not found")
-    return {"resource_id": external_id, "status": "unpublished"}
-
-
-# --- Proxy de miniaturas (evita hotlink a terceros) ---
-
-THUMB_DIR = os.environ.get("RECURSOS_THUMB_DIR", "/var/lib/recursos-api/thumb")
-THUMB_MAX_BYTES = 5 * 1024 * 1024
-THUMB_TTL = 7 * 24 * 3600
-GAME_THUMB_DIR = os.environ.get("RECURSOS_GAME_THUMB_DIR") or str(
-    Path(DB_PATH).parent / "game-images"
+_DATA_DIR = Path(DB_PATH).parent
+thumbnails = Thumbnails(
+    thumb_dir=os.environ.get("RECURSOS_THUMB_DIR", "/var/lib/recursos-api/thumb"),
+    game_thumb_dir=os.environ.get("RECURSOS_GAME_THUMB_DIR") or str(_DATA_DIR / "game-images"),
+    overrides_path=os.environ.get("RECURSOS_IMAGE_OVERRIDES") or str(_DATA_DIR / "image-overrides.json"),
 )
-GAME_THUMB_NAME = re.compile(r"[a-f0-9]{32}\.png\Z")
-IMAGE_OVERRIDES_PATH = os.environ.get("RECURSOS_IMAGE_OVERRIDES") or str(
-    Path(DB_PATH).parent / "image-overrides.json"
-)
-_overrides_cache: tuple[float, dict[str, str]] = (-1.0, {})
-
-
-def image_overrides() -> dict[str, str]:
-    """Miniatures capturades (proveïdor:id → /api/game-thumb/...), rellegides si canvia el fitxer."""
-    global _overrides_cache
-    try:
-        mtime = Path(IMAGE_OVERRIDES_PATH).stat().st_mtime
-    except OSError:
-        return {}
-    if mtime != _overrides_cache[0]:
-        try:
-            data = json.loads(Path(IMAGE_OVERRIDES_PATH).read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            data = {}
-        clean = {str(k): str(v) for k, v in data.items()
-                 if isinstance(data, dict) and isinstance(v, str) and v.startswith("/api/game-thumb/")} if isinstance(data, dict) else {}
-        _overrides_cache = (mtime, clean)
-    return _overrides_cache[1]
-
-_CONTENT_TYPES = {
-    ".png": "image/png",
-    ".jpg": "image/jpeg",
-    ".jpeg": "image/jpeg",
-    ".webp": "image/webp",
-    ".gif": "image/gif",
-    ".svg": "image/svg+xml",
-}
-
-
-def _thumb_cache_path(url: str) -> Path:
-    digest = hashlib.sha256(url.encode()).hexdigest()
-    return Path(THUMB_DIR) / digest[:2] / f"{digest}.bin"
-
-
-@app.get("/api/thumb")
-def thumb_proxy(url: str = "") -> Response:
-    """Sirve una miniatura remota (allowlist) con caché en disco."""
-    if not url:
-        raise HTTPException(400, "falta url")
-
-    parsed = urllib.parse.urlparse(url)
-    if parsed.scheme not in ("http", "https") or not parsed.hostname:
-        raise HTTPException(400, "url inválida")
-    if parsed.hostname not in config.THUMB_ALLOWED_HOSTS:
-        raise HTTPException(403, "host no permitido")
-
-    cache_path = _thumb_cache_path(url)
-    if cache_path.exists() and (time.time() - cache_path.stat().st_mtime) < THUMB_TTL:
-        data = cache_path.read_bytes()
-    else:
-        try:
-            data = get_bytes(url)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("thumb fetch failed %s: %s", url, exc)
-            raise HTTPException(502, "no se pudo obtener la imagen") from exc
-
-        if len(data) > THUMB_MAX_BYTES:
-            raise HTTPException(413, "imagen demasiado grande")
-
-        cache_path.parent.mkdir(parents=True, exist_ok=True)
-        cache_path.write_bytes(data)
-
-    ext = Path(parsed.path).suffix.lower()
-    media_type = _CONTENT_TYPES.get(ext, "application/octet-stream")
-    return Response(
-        content=data,
-        media_type=media_type,
-        headers={"Cache-Control": "public, max-age=86400"},
-    )
-
-
-@app.get("/api/game-thumb/{filename}")
-def game_thumb(filename: str) -> FileResponse:
-    """Sirve capturas generadas para el catálogo; nunca rutas arbitrarias."""
-    if not GAME_THUMB_NAME.fullmatch(filename):
-        raise HTTPException(status_code=404)
-    path = Path(GAME_THUMB_DIR) / filename
-    if not path.is_file():
-        raise HTTPException(status_code=404)
-    return FileResponse(
-        path,
-        media_type="image/png",
-        headers={"Cache-Control": "public, max-age=31536000, immutable"},
-    )
+app.include_router(thumbnails.router())
 
 
 @app.get("/api/admin/sources")
@@ -1566,262 +1275,34 @@ def auth_me(request: Request, response: Response) -> dict:
     }
 
 
-@app.post("/api/student/login")
-def student_login(payload: StudentLoginIn, request: Request, response: Response) -> dict:
-    if CENTRAL_SESSION:
-        # Amb la sessió central, l'alumnat entra amb codi i PIN en Commons.
-        raise HTTPException(status_code=409, detail="use central login")
-    if rate_limited(_client_ip(request)):
-        raise HTTPException(status_code=429, detail="too many requests")
-    if not EDUTICTAC_ID_API_URL:
-        raise HTTPException(status_code=503, detail="student login not configured")
-    try:
-        id_response = httpx.post(
-            f"{EDUTICTAC_ID_API_URL}/api/auth/student",
-            json={
-                "public_code": payload.public_code.strip(),
-                "pin": payload.pin.strip(),
-            },
-            timeout=10,
-        )
-    except httpx.HTTPError as exc:
-        logger.warning("student login id api failed: %s", exc.__class__.__name__)
-        raise HTTPException(status_code=502, detail="student identity service unavailable") from exc
-    if id_response.status_code == 401:
-        raise HTTPException(status_code=401, detail="invalid student credentials")
-    if id_response.status_code >= 400:
-        raise HTTPException(status_code=502, detail="student identity service rejected request")
-    data = id_response.json()
-    identity = data.get("identity") if isinstance(data, dict) else None
-    if not isinstance(identity, dict) or not identity.get("id") or not identity.get("public_code"):
-        raise HTTPException(status_code=502, detail="invalid student identity response")
-    public_code = re.sub(r"[^A-Z0-9]+", "", str(identity["public_code"]).upper())[:12]
-    uid = f"student:{public_code}:{identity['id']}"
-    set_session_cookie(response, make_session(uid, admin=False), 60 * 60 * 24 * 180)
-    return {"ok": True, "student_code": public_code}
+# --- Alumnat ---
+
+student_access = StudentIdentities(
+    EDUTICTAC_ID_API_URL,
+    teacher_token=lambda: EDUTICTAC_ID_TEACHER_TOKEN,
+    central_session=CENTRAL_SESSION,
+    require_teacher=_require_teacher,
+    rate_limited=lambda request: rate_limited(_client_ip(request)),
+    start_session=lambda response, uid, max_age: set_session_cookie(response, make_session(uid), max_age),
+    end_session=delete_session_cookie,
+)
+app.include_router(student_access.router())
 
 
-@app.post("/api/student/logout")
-def student_logout(response: Response) -> dict:
-    delete_session_cookie(response)
-    return {"ok": True}
+# --- Noms que les proves criden directament sobre `main` ---
 
+from app.student_identities import ActivityAssignmentIn, PinRegenerateIn, StudentBatchIn, StudentLoginIn  # noqa: E402, F401
+from app.play_ingest import PlayResourcePublishIn, _play_url  # noqa: E402, F401
 
-@app.post("/api/teacher/student-batches")
-def create_student_batch(payload: StudentBatchIn, request: Request) -> dict:
-    _require_teacher(request)
-    if rate_limited(_client_ip(request)):
-        raise HTTPException(status_code=429, detail="too many requests")
-    if not EDUTICTAC_ID_API_URL or not EDUTICTAC_ID_TEACHER_TOKEN:
-        raise HTTPException(status_code=503, detail="student credential service not configured")
-    count = max(1, min(120, int(payload.count or 0)))
-    pin_length = 6 if int(payload.pin_length or 4) == 6 else 4
-    try:
-        id_response = httpx.post(
-            f"{EDUTICTAC_ID_API_URL}/api/identities/batch",
-            json={"count": count, "pin_length": pin_length, "tenant_id": "recursos"},
-            headers={"Authorization": f"Bearer {EDUTICTAC_ID_TEACHER_TOKEN}"},
-            timeout=15,
-        )
-    except httpx.HTTPError as exc:
-        logger.warning("student batch id api failed: %s", exc.__class__.__name__)
-        raise HTTPException(status_code=502, detail="student identity service unavailable") from exc
-    if id_response.status_code >= 400:
-        raise HTTPException(status_code=502, detail="student identity service rejected request")
-    data = id_response.json()
-    identities = data.get("identities") if isinstance(data, dict) else None
-    group = data.get("group") if isinstance(data, dict) else {}
-    if not isinstance(identities, list):
-        raise HTTPException(status_code=502, detail="invalid student identity response")
-    return {
-        "batch_id": (group or {}).get("id", ""),
-        "credentials": [
-            {
-                "code": str(item.get("public_code", "")),
-                "pin": str(item.get("pin", "")),
-            }
-            for item in identities
-            if isinstance(item, dict) and item.get("public_code") and item.get("pin")
-        ],
-    }
-
-
-@app.get("/api/teacher/student-summary")
-def student_summary(request: Request) -> dict:
-    _require_teacher(request)
-    if not EDUTICTAC_ID_API_URL or not EDUTICTAC_ID_TEACHER_TOKEN:
-        raise HTTPException(status_code=503, detail="student credential service not configured")
-    try:
-        id_response = httpx.get(
-            f"{EDUTICTAC_ID_API_URL}/api/teacher/summary",
-            headers={"Authorization": f"Bearer {EDUTICTAC_ID_TEACHER_TOKEN}"},
-            timeout=10,
-        )
-    except httpx.HTTPError as exc:
-        logger.warning("student summary id api failed: %s", exc.__class__.__name__)
-        raise HTTPException(status_code=502, detail="student identity service unavailable") from exc
-    if id_response.status_code >= 400:
-        raise HTTPException(status_code=502, detail="student identity service rejected request")
-    data = id_response.json()
-    if not isinstance(data, dict):
-        raise HTTPException(status_code=502, detail="invalid student identity response")
-    return data
-
-
-@app.get("/api/teacher/student-identities")
-def student_identities(request: Request) -> dict:
-    _require_teacher(request)
-    if not EDUTICTAC_ID_API_URL or not EDUTICTAC_ID_TEACHER_TOKEN:
-        raise HTTPException(status_code=503, detail="student credential service not configured")
-    try:
-        id_response = httpx.get(
-            f"{EDUTICTAC_ID_API_URL}/api/teacher/identities",
-            headers={"Authorization": f"Bearer {EDUTICTAC_ID_TEACHER_TOKEN}"},
-            timeout=10,
-        )
-    except httpx.HTTPError as exc:
-        logger.warning("student identities id api failed: %s", exc.__class__.__name__)
-        raise HTTPException(status_code=502, detail="student identity service unavailable") from exc
-    if id_response.status_code >= 400:
-        raise HTTPException(status_code=502, detail="student identity service rejected request")
-    data = id_response.json()
-    if not isinstance(data, dict) or not isinstance(data.get("identities"), list):
-        raise HTTPException(status_code=502, detail="invalid student identity response")
-    return data
-
-
-@app.get("/api/teacher/student-identities/by-code/{public_code}")
-def student_identity_by_code(public_code: str, request: Request) -> dict:
-    _require_teacher(request)
-    if not EDUTICTAC_ID_API_URL or not EDUTICTAC_ID_TEACHER_TOKEN:
-        raise HTTPException(status_code=503, detail="student credential service not configured")
-    safe_code = re.sub(r"[^A-Z0-9]+", "", public_code.upper())[:12]
-    if not safe_code:
-        raise HTTPException(status_code=400, detail="invalid student code")
-    try:
-        id_response = httpx.get(
-            f"{EDUTICTAC_ID_API_URL}/api/teacher/identities/by-code/{safe_code}",
-            headers={"Authorization": f"Bearer {EDUTICTAC_ID_TEACHER_TOKEN}"},
-            timeout=10,
-        )
-    except httpx.HTTPError as exc:
-        logger.warning("student identity lookup id api failed: %s", exc.__class__.__name__)
-        raise HTTPException(status_code=502, detail="student identity service unavailable") from exc
-    if id_response.status_code == 404:
-        raise HTTPException(status_code=404, detail="student identity not found")
-    if id_response.status_code >= 400:
-        raise HTTPException(status_code=502, detail="student identity service rejected request")
-    data = id_response.json()
-    if not isinstance(data, dict) or not isinstance(data.get("identity"), dict):
-        raise HTTPException(status_code=502, detail="invalid student identity response")
-    return data
-
-
-@app.post("/api/teacher/activity-assignments", status_code=201)
-def create_activity_assignment(payload: ActivityAssignmentIn, request: Request) -> dict:
-    _require_teacher(request)
-    if not EDUTICTAC_ID_API_URL or not EDUTICTAC_ID_TEACHER_TOKEN:
-        raise HTTPException(status_code=503, detail="student credential service not configured")
-    body = {
-        "group_id": str(payload.group_id or "").strip(),
-        "app_id": str(payload.app_id or "").strip(),
-        "activity_id": str(payload.activity_id or "").strip(),
-        "title": str(payload.title or "").strip()[:160],
-    }
-    if not body["group_id"] or not body["app_id"] or not body["activity_id"]:
-        raise HTTPException(status_code=400, detail="group_id, app_id and activity_id are required")
-    try:
-        id_response = httpx.post(
-            f"{EDUTICTAC_ID_API_URL}/api/teacher/activity-assignments",
-            json=body,
-            headers={"Authorization": f"Bearer {EDUTICTAC_ID_TEACHER_TOKEN}"},
-            timeout=10,
-        )
-    except httpx.HTTPError as exc:
-        logger.warning("activity assignment id api failed: %s", exc.__class__.__name__)
-        raise HTTPException(status_code=502, detail="student identity service unavailable") from exc
-    if id_response.status_code == 404:
-        raise HTTPException(status_code=404, detail="group not found")
-    if id_response.status_code >= 400:
-        raise HTTPException(status_code=502, detail="student identity service rejected request")
-    data = id_response.json()
-    if not isinstance(data, dict) or not isinstance(data.get("assignment"), dict):
-        raise HTTPException(status_code=502, detail="invalid student identity response")
-    return data
-
-
-@app.get("/api/teacher/activity-assignments")
-def activity_assignments(request: Request, group_id: str = "", limit: int = 100) -> dict:
-    _require_teacher(request)
-    if not EDUTICTAC_ID_API_URL or not EDUTICTAC_ID_TEACHER_TOKEN:
-        raise HTTPException(status_code=503, detail="student credential service not configured")
-    safe_limit = max(1, min(500, int(limit or 100)))
-    params: dict[str, str | int] = {"limit": safe_limit}
-    if group_id:
-        params["group_id"] = group_id.strip()
-    try:
-        id_response = httpx.get(
-            f"{EDUTICTAC_ID_API_URL}/api/teacher/activity-assignments",
-            params=params,
-            headers={"Authorization": f"Bearer {EDUTICTAC_ID_TEACHER_TOKEN}"},
-            timeout=10,
-        )
-    except httpx.HTTPError as exc:
-        logger.warning("activity assignments id api failed: %s", exc.__class__.__name__)
-        raise HTTPException(status_code=502, detail="student identity service unavailable") from exc
-    if id_response.status_code >= 400:
-        raise HTTPException(status_code=502, detail="student identity service rejected request")
-    data = id_response.json()
-    if not isinstance(data, dict) or not isinstance(data.get("assignments"), list):
-        raise HTTPException(status_code=502, detail="invalid student identity response")
-    return data
-
-
-@app.get("/api/teacher/activity-assignments/{assignment_id}/results")
-def activity_assignment_results(assignment_id: str, request: Request) -> dict:
-    _require_teacher(request)
-    if not EDUTICTAC_ID_API_URL or not EDUTICTAC_ID_TEACHER_TOKEN:
-        raise HTTPException(status_code=503, detail="student credential service not configured")
-    try:
-        id_response = httpx.get(
-            f"{EDUTICTAC_ID_API_URL}/api/teacher/activity-assignments/{assignment_id}/results",
-            headers={"Authorization": f"Bearer {EDUTICTAC_ID_TEACHER_TOKEN}"},
-            timeout=10,
-        )
-    except httpx.HTTPError as exc:
-        logger.warning("activity assignment results id api failed: %s", exc.__class__.__name__)
-        raise HTTPException(status_code=502, detail="student identity service unavailable") from exc
-    if id_response.status_code == 404:
-        raise HTTPException(status_code=404, detail="assignment not found")
-    if id_response.status_code >= 400:
-        raise HTTPException(status_code=502, detail="student identity service rejected request")
-    data = id_response.json()
-    if not isinstance(data, dict) or not isinstance(data.get("assignment"), dict) or not isinstance(data.get("results"), list):
-        raise HTTPException(status_code=502, detail="invalid student identity response")
-    return data
-
-
-@app.post("/api/teacher/student-identities/{identity_id}/regenerate-pin")
-def regenerate_student_pin(identity_id: str, payload: PinRegenerateIn, request: Request) -> dict:
-    _require_teacher(request)
-    if not EDUTICTAC_ID_API_URL or not EDUTICTAC_ID_TEACHER_TOKEN:
-        raise HTTPException(status_code=503, detail="student credential service not configured")
-    safe_pin_length = 6 if int(payload.pin_length or 4) == 6 else 4
-    try:
-        id_response = httpx.post(
-            f"{EDUTICTAC_ID_API_URL}/api/identities/{identity_id}/regenerate-pin",
-            params={"pin_length": safe_pin_length},
-            headers={"Authorization": f"Bearer {EDUTICTAC_ID_TEACHER_TOKEN}"},
-            timeout=10,
-        )
-    except httpx.HTTPError as exc:
-        logger.warning("student regenerate pin id api failed: %s", exc.__class__.__name__)
-        raise HTTPException(status_code=502, detail="student identity service unavailable") from exc
-    if id_response.status_code == 404:
-        raise HTTPException(status_code=404, detail="student identity not found")
-    if id_response.status_code >= 400:
-        raise HTTPException(status_code=502, detail="student identity service rejected request")
-    data = id_response.json()
-    if not isinstance(data, dict) or not data.get("id") or not data.get("pin"):
-        raise HTTPException(status_code=502, detail="invalid student identity response")
-    return {"id": str(data["id"]), "pin": str(data["pin"])}
+activity_assignment_results = student_access.activity_assignment_results
+activity_assignments = student_access.activity_assignments
+create_activity_assignment = student_access.create_activity_assignment
+create_student_batch = student_access.create_student_batch
+get_play_activity = play_ingest.get_play_activity
+publish_play_activity = play_ingest.publish_play_activity
+regenerate_student_pin = student_access.regenerate_student_pin
+student_identities = student_access.student_identities
+student_identity_by_code = student_access.student_identity_by_code
+student_login = student_access.student_login
+student_summary = student_access.student_summary
+unpublish_play_activity = play_ingest.unpublish_play_activity
