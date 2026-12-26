@@ -78,6 +78,16 @@ app.add_middleware(
 )
 
 
+@app.middleware("http")
+async def private_response_headers(request: Request, call_next):
+    response = await call_next(request)
+    # El catàleg també varia segons la sessió. Les descàrregues públiques
+    # i les miniatures ja definixen la seua política de memòria cau.
+    if request.url.path.startswith("/api/"):
+        response.headers.setdefault("Cache-Control", "private, no-store")
+    return response
+
+
 def get_conn() -> sqlite3.Connection:
     return _db_connect(DB_PATH)
 

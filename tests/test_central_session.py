@@ -206,3 +206,13 @@ def test_local_callback_logs_only_the_error_type(tmp_path, monkeypatch, caplog):
     assert 'ValueError' in caplog.text
     for private in ('synthetic-detail', 'synthetic-description'):
         assert private not in caplog.text and private not in response.text
+
+
+def test_session_views_prevent_storage(banc):
+    main, _ = banc
+    teacher = client(main, edutictac_oidc='teacher-cookie')
+    for path in ('/api/auth/me', '/api/resources', '/api/teacher/favorites',
+                 '/api/preferences', '/api/teacher/packages'):
+        response = teacher.get(path)
+        assert response.status_code == 200
+        assert 'no-store' in response.headers.get('cache-control', '')
