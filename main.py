@@ -244,6 +244,7 @@ student_access = StudentIdentities(
     EDUTICTAC_ID_API_URL,
     teacher_token=lambda: EDUTICTAC_ID_TEACHER_TOKEN,
     central_session=CENTRAL_SESSION,
+    central_headers=sessions.central_headers,
     require_teacher=sessions.require_teacher,
     rate_limited=request_rate_limited,
     start_session=lambda response, uid, max_age: sessions.set_session_cookie(

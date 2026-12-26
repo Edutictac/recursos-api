@@ -237,3 +237,22 @@ def test_central_lookup_does_not_block_the_event_loop(banc, monkeypatch):
     assert c.get('/api/preferences').status_code == 200
     assert c.post('/api/favorites/toggle', json={'game_key': 'x'}).status_code == 200
     assert on_loop == [False, False]
+
+
+def test_central_student_management_acts_as_the_current_teacher(banc, monkeypatch):
+    main, _ = banc
+    sent = []
+
+    def fake(url, headers=None, **kwargs):
+        if url.endswith('/api/internal/session/resolve'):
+            return FakeResolve({'kind': 'oidc', 'sub': TEACHER_SUB, 'role': 'profesor'})
+        sent.append(headers)
+        return FakeResolve({'identities': [], 'id': 'pupil', 'pin': '1234'})
+
+    monkeypatch.setattr(main.httpx, 'get', fake)
+    monkeypatch.setattr(main.httpx, 'post', fake)
+    c = client(main, edutictac_oidc='teacher-cookie')
+    assert c.get('/api/teacher/student-identities').status_code == 200
+    assert c.post('/api/teacher/student-batches', json={'count': 1}).status_code == 200
+    assert c.post('/api/teacher/student-identities/pupil/regenerate-pin', json={}).status_code == 200
+    assert sent == [{'Cookie': 'edutictac_oidc=teacher-cookie'}] * 3

@@ -129,6 +129,10 @@ class Sessions:
             return student_uid(clean_public_code(data["public_code"]), data["id"]), False
         return None
 
+    def central_headers(self, request: Request) -> dict[str, str]:
+        """Capçalera per a fer una crida a Commons en nom del docent de la petició."""
+        return {"Cookie": f"{CENTRAL_COOKIES[0]}={request.cookies.get(CENTRAL_COOKIES[0], '')}"}
+
     def local_session(self, request: Request) -> tuple[str, bool]:
         """Sessió pròpia del Banc. Amb la sessió central només val la identitat anònima."""
         sess = self.parse_session(request.cookies.get(SESSION_COOKIE))

@@ -61,12 +61,14 @@ class StudentIdentities:
     # Els mètodes que són endpoints no porten docstring: FastAPI la publicaria en l'OpenAPI.
 
     def __init__(self, api_url: str, *, teacher_token: Callable[[], str], central_session: bool,
+                 central_headers: Callable[[Request], dict[str, str]],
                  require_teacher: Callable[[Request], str], rate_limited: Callable[[Request], bool],
                  start_session: Callable[[Response, str, int], None],
                  end_session: Callable[[Response], None]):
         self.api_url = api_url
         self.teacher_token = teacher_token
         self.central_session = central_session
+        self.central_headers = central_headers
         self.require_teacher = require_teacher
         self.rate_limited = rate_limited
         self.start_session = start_session
@@ -105,12 +107,15 @@ class StudentIdentities:
             raise HTTPException(status_code=502, detail="student identity service rejected request")
         return response.json()
 
-    def _teacher_call(self, method: str, path: str, action: str, **options):
-        headers = {"Authorization": f"Bearer {self.teacher_token()}"}
+    def _teacher_call(self, request: Request, method: str, path: str, action: str, **options):
+        # Amb la sessió central, Commons aplica els permisos d'aula de cada docent.
+        # El testimoni de servei és una identitat única, compartida per tot el Banc.
+        headers = (self.central_headers(request) if self.central_session
+                   else {"Authorization": f"Bearer {self.teacher_token()}"})
         return self._call(method, path, action, headers=headers, **options)
 
     def _require_configured(self) -> None:
-        if not self.api_url or not self.teacher_token():
+        if not self.api_url or not (self.central_session or self.teacher_token()):
             raise HTTPException(status_code=503, detail="student credential service not configured")
 
     # --- Alumnat ---
@@ -148,7 +153,7 @@ class StudentIdentities:
         self._require_configured()
         count = max(1, min(120, int(payload.count or 0)))
         data = _expect(self._teacher_call(
-            "post", "/api/identities/batch", "student batch", timeout=15,
+            request, "post", "/api/identities/batch", "student batch", timeout=15,
             json={"count": count, "pin_length": _pin_length(payload.pin_length), "tenant_id": "recursos"},
         ), identities=list)
         return {
@@ -163,12 +168,12 @@ class StudentIdentities:
     def student_summary(self, request: Request) -> dict:
         self.require_teacher(request)
         self._require_configured()
-        return _expect(self._teacher_call("get", "/api/teacher/summary", "student summary"))
+        return _expect(self._teacher_call(request, "get", "/api/teacher/summary", "student summary"))
 
     def student_identities(self, request: Request) -> dict:
         self.require_teacher(request)
         self._require_configured()
-        return _expect(self._teacher_call("get", "/api/teacher/identities", "student identities"),
+        return _expect(self._teacher_call(request, "get", "/api/teacher/identities", "student identities"),
                        identities=list)
 
     def student_identity_by_code(self, public_code: str, request: Request) -> dict:
@@ -178,7 +183,7 @@ class StudentIdentities:
         if not safe_code:
             raise HTTPException(status_code=400, detail="invalid student code")
         return _expect(self._teacher_call(
-            "get", f"/api/teacher/identities/by-code/{safe_code}", "student identity lookup",
+            request, "get", f"/api/teacher/identities/by-code/{safe_code}", "student identity lookup",
             errors={404: "student identity not found"},
         ), identity=dict)
 
@@ -194,7 +199,7 @@ class StudentIdentities:
         if not body["group_id"] or not body["app_id"] or not body["activity_id"]:
             raise HTTPException(status_code=400, detail="group_id, app_id and activity_id are required")
         return _expect(self._teacher_call(
-            "post", "/api/teacher/activity-assignments", "activity assignment", json=body,
+            request, "post", "/api/teacher/activity-assignments", "activity assignment", json=body,
             errors={404: "group not found"},
         ), assignment=dict)
 
@@ -205,14 +210,14 @@ class StudentIdentities:
         if group_id:
             params["group_id"] = group_id.strip()
         return _expect(self._teacher_call(
-            "get", "/api/teacher/activity-assignments", "activity assignments", params=params,
+            request, "get", "/api/teacher/activity-assignments", "activity assignments", params=params,
         ), assignments=list)
 
     def activity_assignment_results(self, assignment_id: str, request: Request) -> dict:
         self.require_teacher(request)
         self._require_configured()
         return _expect(self._teacher_call(
-            "get", f"/api/teacher/activity-assignments/{assignment_id}/results", "activity assignment results",
+            request, "get", f"/api/teacher/activity-assignments/{assignment_id}/results", "activity assignment results",
             errors={404: "assignment not found"},
         ), assignment=dict, results=list)
 
@@ -220,7 +225,7 @@ class StudentIdentities:
         self.require_teacher(request)
         self._require_configured()
         data = _expect(self._teacher_call(
-            "post", f"/api/identities/{identity_id}/regenerate-pin", "student regenerate pin",
+            request, "post", f"/api/identities/{identity_id}/regenerate-pin", "student regenerate pin",
             params={"pin_length": _pin_length(payload.pin_length)},
             errors={404: "student identity not found"},
         ))
