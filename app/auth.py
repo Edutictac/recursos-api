@@ -12,18 +12,6 @@ from .session import AUTH_NEXT_COOKIE, Sessions, auth_next_url
 logger = logging.getLogger("recursos_api")
 
 
-def describe_oidc_error(exc: Exception) -> str:
-    parts = [exc.__class__.__name__]
-    for attr in ("error", "description"):
-        value = getattr(exc, attr, None)
-        if value:
-            parts.append(f"{attr}={str(value)[:160]}")
-    message = str(exc)
-    if message and "code=" not in message and "state=" not in message:
-        parts.append(f"message={message[:160]}")
-    return " ".join(parts)
-
-
 def _student_payload(uid: str) -> dict:
     if not uid.startswith("student:"):
         return {"student_logged_in": False, "student_code": ""}
@@ -77,7 +65,7 @@ class Auth:
         try:
             info = oidc.handle_callback(state, code, state_cookie)
         except Exception as exc:  # noqa: BLE001
-            logger.warning("OIDC callback failed: %s", describe_oidc_error(exc))
+            logger.warning("OIDC callback failed: %s", type(exc).__name__)
             raise HTTPException(status_code=401, detail="oauth callback failed") from exc
 
         uid = f"oidc:{info['sub']}"

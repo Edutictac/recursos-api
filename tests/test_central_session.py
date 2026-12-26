@@ -189,3 +189,20 @@ def test_central_logout_applies_on_the_next_request(banc, monkeypatch):
     assert c.get('/api/teacher/favorites').status_code == 401
     assert c.get('/api/admin/sources').status_code == 403
     assert not c.get('/api/auth/me').json()['logged_in']
+
+
+def test_local_callback_logs_only_the_error_type(tmp_path, monkeypatch, caplog):
+    main = load(tmp_path, monkeypatch, central='0')
+
+    def unavailable(*args):
+        error = ValueError('synthetic-detail')
+        error.description = 'synthetic-description'
+        raise error
+
+    monkeypatch.setattr(main.oidc, 'enabled', lambda: True)
+    monkeypatch.setattr(main.oidc, 'handle_callback', unavailable)
+    response = client(main).get('/api/auth/callback?state=test&code=test')
+    assert response.status_code == 401
+    assert 'ValueError' in caplog.text
+    for private in ('synthetic-detail', 'synthetic-description'):
+        assert private not in caplog.text and private not in response.text
