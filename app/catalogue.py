@@ -9,6 +9,7 @@ from collections.abc import Callable
 from fastapi import APIRouter, Request
 
 from . import config
+from .db import PUBLIC_RESOURCE_SQL, VISIBLE_RESOURCE_SQL
 from .httpclient import get_json_with_headers
 from .models import Resource
 from .packages import PROVIDER as PACKAGE_PROVIDER
@@ -107,10 +108,10 @@ class Catalogue:
         uid, _ = self.sessions.get_session(request)
         teacher_sub = uid[len("oidc:"):] if uid.startswith("oidc:") else ""
         if teacher_sub:
-            where.append("(provider != 'teacher-upload' OR json_extract(metadata_json, '$.owner_uid') = ?)")
+            where.append(VISIBLE_RESOURCE_SQL)
             params.append(uid)
         else:
-            where.append("provider != 'teacher-upload'")
+            where.append(PUBLIC_RESOURCE_SQL)
 
         if provider:
             where.append("provider = ?")
@@ -209,7 +210,7 @@ class Catalogue:
                 (uid, limit),
             ).fetchall()]
             rows = conn.execute(
-                """
+                f"""
                 SELECT r.*
                 FROM favorites f
                 JOIN resources r ON (
@@ -220,7 +221,7 @@ class Catalogue:
                     OR r.download_url = f.game_key
                 )
                 WHERE f.user_id = ? AND r.active = 1
-                  AND (r.provider != 'teacher-upload' OR json_extract(r.metadata_json, '$.owner_uid') = ?)
+                  AND {VISIBLE_RESOURCE_SQL}
                 ORDER BY f.created_at DESC, r.title
                 LIMIT ?
                 """,

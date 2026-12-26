@@ -99,3 +99,42 @@ def test_export_accepts_generated_thumbnail_overrides(tmp_path, monkeypatch):
     main.export_catalog(out_dir=str(output))
     games = json.loads((output / "games.json").read_text())
     assert games[0]["image"] == f"/api/game-thumb/{name}"
+
+
+def test_public_catalogues_skip_private_documents_and_legacy_copies(tmp_path, monkeypatch):
+    from test_packages import client_for
+
+    monkeypatch.setenv("RECURSOS_DOCUMENTS_DIR", str(tmp_path / "documents"))
+    main = load_main(tmp_path, monkeypatch)
+    teacher = client_for(main, "oidc:owner")
+    document = teacher.post("/api/teacher/documents", content=b"%PDF-1.4",
+                            headers={"X-Upload-Filename": "privat.pdf"}).json()
+    key = document["external_id"]
+    legacy = tmp_path / "legacy.json"
+    legacy.write_text(json.dumps([
+        {"source": "teacher-upload", "id": key, "title": "Privat", "url": document["source_url"],
+         "image": "/private.png"},
+        {"id": "public", "title": "Conte", "image": "/public.png"},
+    ]))
+    output = tmp_path / "catalogue"
+    main.export_catalog(games_path=str(legacy), out_dir=str(output))
+    for filename in ("games.json", "games-home.json"):
+        assert [row["id"] for row in json.loads((output / filename).read_text())] == ["public"]
+    assert key not in client_for(main).get("/api/resources").text
+    assert key in teacher.get("/api/resources").text
+
+
+def test_existing_legacy_document_stays_out_of_public_views(tmp_path, monkeypatch):
+    from test_packages import client_for
+
+    main = load_main(tmp_path, monkeypatch)
+    key = "teacher-upload:old"
+    with main.get_conn() as db:
+        db.execute("INSERT INTO resources (provider, external_id, title, thumbnail_url, active) "
+                   "VALUES ('legacy', ?, 'Privat', '/old.png', 1)", (key,))
+        db.execute("INSERT INTO favorites VALUES ('oidc:reader', ?, '2026')", (key,))
+    output = tmp_path / "catalogue"
+    main.export_catalog(out_dir=str(output))
+    assert json.loads((output / "games-home.json").read_text()) == []
+    assert key not in client_for(main).get("/api/resources").text
+    assert key not in client_for(main, "oidc:reader").get("/api/teacher/favorites").text

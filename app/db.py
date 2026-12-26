@@ -9,6 +9,14 @@ from pathlib import Path
 from . import config
 
 
+# En reimportar un catàleg antic com a legacy es conserva l'identificador del document.
+PUBLIC_RESOURCE_SQL = "(provider != 'teacher-upload' AND external_id NOT GLOB 'teacher-upload:*')"
+VISIBLE_RESOURCE_SQL = (
+    f"({PUBLIC_RESOURCE_SQL} OR "
+    "(provider = 'teacher-upload' AND json_extract(metadata_json, '$.owner_uid') = ?))"
+)
+
+
 def _ensure_dir() -> None:
     Path(config.DB_PATH).parent.mkdir(parents=True, exist_ok=True)
 

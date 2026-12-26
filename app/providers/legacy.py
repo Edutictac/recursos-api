@@ -41,6 +41,8 @@ class LegacyProvider(ResourceProvider):
         if not isinstance(games, list):
             raise ValueError("games.json no es una lista")
         for raw in games:
+            if raw.get("source") == "teacher-upload" or str(raw.get("id", "")).startswith("teacher-upload:"):
+                continue
             yield self.normalize(raw)
 
     def normalize(self, raw: dict) -> Resource:

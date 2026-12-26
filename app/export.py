@@ -12,7 +12,7 @@ import re
 from urllib.parse import quote, urlparse
 
 from . import config
-from .db import get_conn, init_index_schema
+from .db import PUBLIC_RESOURCE_SQL, get_conn, init_index_schema
 from .models import Resource
 from .providers.legacy import LegacyProvider
 from .sync import run_sync
@@ -83,7 +83,7 @@ def export_catalog(
         run_sync(LegacyProvider(games_path))
 
     with get_conn() as conn:
-        rows = conn.execute("SELECT * FROM resources WHERE active = 1").fetchall()
+        rows = conn.execute(f"SELECT * FROM resources WHERE active = 1 AND {PUBLIC_RESOURCE_SQL}").fetchall()
 
     entries = [(r["id"], Resource.from_row(r)) for r in rows]
     if exclude_legacy_jclic:
