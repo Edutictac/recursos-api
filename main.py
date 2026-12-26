@@ -27,11 +27,12 @@ import sqlite3
 from pathlib import Path
 
 import httpx  # noqa: F401  (les proves el substituïxen des de `main`)
-from edutictac_community.community import create_community_router
+from edutictac_community.community import Identity, create_community_router
 from edutictac_community.db import connect as _db_connect
 from edutictac_community.ratelimit import RateLimiter
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.concurrency import run_in_threadpool
 
 from app import community_schema, config
 from app.auth import Auth
@@ -123,9 +124,16 @@ sessions = Sessions(get_conn, SESSION_SECRET, cookie_secure=COOKIE_SECURE,
                     central=CENTRAL_SESSION, api_url=EDUTICTAC_ID_API_URL)
 auth = Auth(sessions, COMMONS_PUBLIC_URL)
 app.include_router(auth.router())
+
+
+async def community_identity(request: Request, response: Response) -> Identity:
+    # La sessió central es consulta per HTTP: fora del bucle no atura la resta de peticions.
+    return await run_in_threadpool(sessions.resolve_community_identity, request, response)
+
+
 community = create_community_router(
     DB_PATH,
-    sessions.resolve_community_identity,
+    community_identity,
     rate_limited=rate_limited,
     key_field="game_key",
     db_key_column="game_key",
@@ -140,7 +148,7 @@ app.include_router(community, prefix="/api")
 
 @app.get("/api/preferences")
 async def preferences(request: Request, response: Response) -> dict:
-    identity = sessions.resolve_community_identity(request, response)
+    identity = await community_identity(request, response)
     return hide_private_keys(await _preferences_route.endpoint(identity))
 
 

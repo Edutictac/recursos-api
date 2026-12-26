@@ -216,3 +216,24 @@ def test_session_views_prevent_storage(banc):
         response = teacher.get(path)
         assert response.status_code == 200
         assert 'no-store' in response.headers.get('cache-control', '')
+
+
+def test_central_lookup_does_not_block_the_event_loop(banc, monkeypatch):
+    import asyncio
+
+    main, _ = banc
+    on_loop = []
+
+    def lookup(*args, **kwargs):
+        try:
+            asyncio.get_running_loop()
+            on_loop.append(True)
+        except RuntimeError:
+            on_loop.append(False)
+        return FakeResolve({'kind': 'oidc', 'sub': TEACHER_SUB, 'role': 'profesor'})
+
+    monkeypatch.setattr(main.httpx, 'get', lookup)
+    c = client(main, edutictac_oidc='teacher-cookie')
+    assert c.get('/api/preferences').status_code == 200
+    assert c.post('/api/favorites/toggle', json={'game_key': 'x'}).status_code == 200
+    assert on_loop == [False, False]
