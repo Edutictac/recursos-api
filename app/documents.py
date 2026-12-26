@@ -56,13 +56,20 @@ class TeacherDocuments:
         if extension not in config.DOCUMENTS_ALLOWED_EXTENSIONS:
             raise HTTPException(status_code=400, detail="formato de documento no permitido")
         content_length = request.headers.get("content-length")
-        if content_length and int(content_length) > config.DOCUMENTS_MAX_BYTES:
-            raise HTTPException(status_code=413, detail="documento demasiado grande")
-        data = await request.body()
+        if content_length:
+            try:
+                length = int(content_length)
+            except ValueError:
+                raise HTTPException(status_code=400, detail="longitud no válida") from None
+            if length > config.DOCUMENTS_MAX_BYTES:
+                raise HTTPException(status_code=413, detail="documento demasiado grande")
+        data = bytearray()
+        async for chunk in request.stream():
+            if len(data) + len(chunk) > config.DOCUMENTS_MAX_BYTES:
+                raise HTTPException(status_code=413, detail="documento demasiado grande")
+            data.extend(chunk)
         if not data:
             raise HTTPException(status_code=400, detail="documento vacío")
-        if len(data) > config.DOCUMENTS_MAX_BYTES:
-            raise HTTPException(status_code=413, detail="documento demasiado grande")
 
         document_id = secrets.token_urlsafe(16)
         title = (request.headers.get("X-Upload-Title") or Path(filename).stem).strip()[:200]
