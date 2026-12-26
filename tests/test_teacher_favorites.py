@@ -84,3 +84,22 @@ def test_teacher_favorites_include_dynamic_eduhoot_resources(tmp_path, monkeypat
 
     assert result["total"] == 1
     assert result["items"][0]["title"] == "Quiz privado"
+
+
+def test_teacher_favorites_match_catalogue_metadata(tmp_path, monkeypatch):
+    from test_packages import client_for, load_main as load_packages, upload
+
+    main = load_packages(tmp_path, monkeypatch)
+    owner = client_for(main, "oidc:owner")
+    reader = client_for(main, "oidc:reader")
+    assert owner.post("/api/teacher/links", json={
+        "title": "Enllaç", "url": "https://example.test/"
+    }).status_code == 201
+    assert upload(owner, "original.html", b"<html><body>Prova</body></html>").status_code == 201
+    items = reader.get("/api/resources").json()["items"]
+    expected = {item["external_id"]: item["metadata_json"] for item in items}
+    assert len(expected) == 2
+    with main.get_conn() as db:
+        db.executemany("INSERT INTO favorites VALUES ('oidc:reader', ?, '2026')", [(key,) for key in expected])
+    favorites = reader.get("/api/teacher/favorites").json()["items"]
+    assert {item["external_id"]: item["metadata_json"] for item in favorites} == expected

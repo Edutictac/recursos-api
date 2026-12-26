@@ -19,6 +19,12 @@ from .session import Sessions
 logger = logging.getLogger("recursos_api")
 
 
+def _filter_metadata(item: dict) -> None:
+    if item["provider"] in (PACKAGE_PROVIDER, "teacher-link"):
+        metadata = item.get("metadata_json") or {}
+        item["metadata_json"] = {key: metadata[key] for key in ("format", "scorm_version") if key in metadata}
+
+
 def _norm(s: str) -> str:
     return re.sub(r"[\u0300-\u036f]", "", s or "").lower()
 
@@ -191,8 +197,7 @@ class Catalogue:
                 (item["provider"] == "edutictac-educrea" and item["external_id"] in owned_ids)
                 or (item["provider"] in ("teacher-upload", PACKAGE_PROVIDER, "teacher-link") and metadata.get("owner_uid") == uid)
             )
-            if item["provider"] in (PACKAGE_PROVIDER, "teacher-link"):
-                item["metadata_json"] = {key: metadata[key] for key in ("format", "scorm_version") if key in metadata}
+            _filter_metadata(item)
         return {
             "total": len(indexed),
             "offset": offset,
@@ -243,4 +248,7 @@ class Catalogue:
                  or resource.source_url in favorite_key_set
                  or resource.play_url in favorite_key_set)
         )
-        return {"total": len(resources), "items": [resource.to_dict() for resource in resources[:limit]]}
+        items = [resource.to_dict() for resource in resources[:limit]]
+        for item in items:
+            _filter_metadata(item)
+        return {"total": len(resources), "items": items}
