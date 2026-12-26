@@ -302,7 +302,6 @@ from app.play_ingest import PlayResourcePublishIn, _play_url  # noqa: E402, F401
 from app.session import AUTH_NEXT_COOKIE, SESSION_COOKIE, auth_next_url  # noqa: E402, F401
 from app.student_identities import ActivityAssignmentIn, PinRegenerateIn, StudentBatchIn, StudentLoginIn  # noqa: E402, F401
 
-_central_cache = sessions._central_cache
 activity_assignment_results = student_access.activity_assignment_results
 activity_assignments = student_access.activity_assignments
 auth_callback = auth.auth_callback

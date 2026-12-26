@@ -6,12 +6,9 @@ mateix en tots els proveïdors (`hashed_user_id`), així que `oidc:<sub>` coinci
 amb les dades que el Banc ja tenia de cada docent.
 """
 
-import hashlib
-import json
 import logging
 import secrets
 import sqlite3
-import time
 import urllib.parse
 from collections.abc import Callable
 
@@ -29,7 +26,6 @@ SESSION_COOKIE = "recursos_session"
 AUTH_NEXT_COOKIE = "recursos_auth_next"
 ALLOWED_AUTH_NEXT_HOSTS = {"edutictac.es", "recursos.edutictac.es"}
 CENTRAL_COOKIES = ("edutictac_oidc", "edutictac_id")
-CENTRAL_CACHE_SECONDS = 30
 
 
 def auth_next_url(raw: str) -> str:
@@ -53,7 +49,6 @@ class Sessions:
         self.central = central
         self.api_url = api_url
         self._signed = SignedSession(secret, SESSION_COOKIE, cookie_secure=cookie_secure)
-        self._central_cache: dict[str, tuple[float, tuple[str, bool, str] | None]] = {}
 
     def make_session(self, uid: str, admin: bool = False) -> str:
         return self._signed.encode({"uid": uid, "admin": bool(admin)})
@@ -104,18 +99,13 @@ class Sessions:
             return True
         return cookie_admin
 
-    def central_identity(self, request: Request) -> tuple[str, bool, str] | None:
-        """(uid, admin, nom visible) de la sessió central, o None."""
+    def central_identity(self, request: Request) -> tuple[str, bool] | None:
+        """Consulta Commons en cada petició per a respectar el tancament de sessió."""
         if not self.central or not self.api_url or not config.EDUTICTAC_ID_APP_TOKEN:
             return None
         cookies = {name: request.cookies[name] for name in CENTRAL_COOKIES if request.cookies.get(name)}
         if not cookies:
             return None
-        key = hashlib.sha256(json.dumps(cookies, sort_keys=True).encode()).hexdigest()
-        now = time.monotonic()
-        cached = self._central_cache.get(key)
-        if cached and cached[0] > now:
-            return cached[1]
         try:
             response = httpx.get(
                 f"{self.api_url}/api/internal/session/resolve",
@@ -130,18 +120,14 @@ class Sessions:
             # Sense id-api, ningú queda identificat per la sessió central (mai a l'inrevés).
             logger.warning("central session unavailable: %s", exc.__class__.__name__)
             return None
-        result = None
         if (data.get("kind") == "oidc" and data.get("sub")
                 and data.get("role") in ("profesor", "administrador")):
             sub = str(data["sub"])
             admin = data.get("role") == "administrador" or oidc.is_admin_sub(sub)
-            result = (f"oidc:{sub}", admin, str(data.get("display_name") or ""))
-        elif data.get("kind") == "student" and data.get("id") and data.get("public_code"):
-            result = (student_uid(clean_public_code(data["public_code"]), data["id"]), False, "")
-        if len(self._central_cache) > 1000:
-            self._central_cache.clear()
-        self._central_cache[key] = (now + CENTRAL_CACHE_SECONDS, result)
-        return result
+            return f"oidc:{sub}", admin
+        if data.get("kind") == "student" and data.get("id") and data.get("public_code"):
+            return student_uid(clean_public_code(data["public_code"]), data["id"]), False
+        return None
 
     def local_session(self, request: Request) -> tuple[str, bool]:
         """Sessió pròpia del Banc. Amb la sessió central només val la identitat anònima."""
@@ -208,7 +194,7 @@ class Sessions:
                 # Una sessió pròpia antiga de docent o alumne ja no val: s'esborra.
                 self.delete_session_cookie(response)
             return None
-        uid, admin, _name = central
+        uid, admin = central
         local_uid, _local_admin = self.local_session(request)
         if local_uid and not local_uid.startswith(("oidc:", "student:")):
             self.merge_anonymous(local_uid, uid)
@@ -223,7 +209,7 @@ class Sessions:
         """Devuelve (uid, admin): primer la sessió central, després la pròpia del Banc."""
         central = self.central_identity(request)
         if central:
-            return central[0], central[1]
+            return central
         return self.local_session(request)
 
     def ensure_uid(self, request: Request, response: Response) -> tuple[str, bool]:

@@ -59,7 +59,6 @@ def banc(tmp_path, monkeypatch):
         return FakeResolve(identities.get(value, {'kind': 'anonymous'}))
 
     monkeypatch.setattr(main.httpx, 'get', fake_get)
-    main._central_cache.clear()
     return main, calls
 
 
@@ -150,7 +149,6 @@ def test_id_api_down_means_nobody_is_signed_in(tmp_path, monkeypatch):
     def broken(*args, **kwargs):
         raise main.httpx.ConnectError('down')
     monkeypatch.setattr(main.httpx, 'get', broken)
-    main._central_cache.clear()
     assert not client(main, edutictac_oidc='teacher-cookie').get('/api/auth/me').json()['logged_in']
 
 
@@ -181,3 +179,13 @@ def test_central_oidc_requires_an_explicit_staff_role(banc, monkeypatch, role, s
 def test_central_staff_can_read_teacher_favorites(banc, cookie):
     main, _ = banc
     assert client(main, edutictac_oidc=cookie).get('/api/teacher/favorites').status_code == 200
+
+
+def test_central_logout_applies_on_the_next_request(banc, monkeypatch):
+    main, _ = banc
+    c = client(main, edutictac_oidc='admin-cookie')
+    assert c.get('/api/auth/me').json()['admin']
+    monkeypatch.setattr(main.httpx, 'get', lambda *a, **kw: FakeResolve({'kind': 'anonymous'}))
+    assert c.get('/api/teacher/favorites').status_code == 401
+    assert c.get('/api/admin/sources').status_code == 403
+    assert not c.get('/api/auth/me').json()['logged_in']
