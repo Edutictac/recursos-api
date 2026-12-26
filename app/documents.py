@@ -37,6 +37,17 @@ def _valid_document_proxy(request: Request) -> bool:
     return bool(expected and token and compare_digest(token, expected))
 
 
+def hide_private_keys(preferences: dict) -> dict:
+    """Lleva dels resums públics les claus de documents privats que no són de qui consulta."""
+    own = {*preferences["ratings"], *preferences["reports"]}
+    for name in ("rating_summary", "broken_reports"):
+        preferences[name] = {
+            key: value for key, value in preferences[name].items()
+            if key in own or ("teacher-upload:" not in key and "/api/documents/" not in key)
+        }
+    return preferences
+
+
 class TeacherDocuments:
     def __init__(self, get_conn: Callable[[], sqlite3.Connection], sessions: Sessions):
         self.get_conn = get_conn

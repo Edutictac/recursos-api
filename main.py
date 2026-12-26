@@ -39,7 +39,7 @@ from app.books import Publications
 from app.catalog_import import import_catalog
 from app.catalogue import Catalogue, load_eduhoot_resources as _load_eduhoot_resources
 from app.db import init_index_schema
-from app.documents import TeacherDocuments
+from app.documents import TeacherDocuments, hide_private_keys
 from app.educrea import CSP, EduCreaPublications
 from app.export import export_catalog
 from app.packages import TeacherPackages
@@ -123,18 +123,25 @@ sessions = Sessions(get_conn, SESSION_SECRET, cookie_secure=COOKIE_SECURE,
                     central=CENTRAL_SESSION, api_url=EDUTICTAC_ID_API_URL)
 auth = Auth(sessions, COMMONS_PUBLIC_URL)
 app.include_router(auth.router())
-app.include_router(
-    create_community_router(
-        DB_PATH,
-        sessions.resolve_community_identity,
-        rate_limited=rate_limited,
-        key_field="game_key",
-        db_key_column="game_key",
-        admin_hide_path="/admin/resources/hide",
-        admin_unhide_path="/admin/resources/unhide",
-    ),
-    prefix="/api",
+community = create_community_router(
+    DB_PATH,
+    sessions.resolve_community_identity,
+    rate_limited=rate_limited,
+    key_field="game_key",
+    db_key_column="game_key",
+    admin_hide_path="/admin/resources/hide",
+    admin_unhide_path="/admin/resources/unhide",
 )
+# Els resums de la biblioteca comuna inclouen totes les claus: ací es filtren les privades.
+_preferences_route = next(route for route in community.routes if route.path == "/preferences")
+community.routes.remove(_preferences_route)
+app.include_router(community, prefix="/api")
+
+
+@app.get("/api/preferences")
+async def preferences(request: Request, response: Response) -> dict:
+    identity = sessions.resolve_community_identity(request, response)
+    return hide_private_keys(await _preferences_route.endpoint(identity))
 
 
 # --- Publicacions i materials docents ---
