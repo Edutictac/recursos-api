@@ -131,7 +131,8 @@ class Sessions:
             logger.warning("central session unavailable: %s", exc.__class__.__name__)
             return None
         result = None
-        if data.get("kind") == "oidc" and data.get("sub"):
+        if (data.get("kind") == "oidc" and data.get("sub")
+                and data.get("role") in ("profesor", "administrador")):
             sub = str(data["sub"])
             admin = data.get("role") == "administrador" or oidc.is_admin_sub(sub)
             result = (f"oidc:{sub}", admin, str(data.get("display_name") or ""))

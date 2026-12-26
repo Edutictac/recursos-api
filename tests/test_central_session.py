@@ -160,3 +160,24 @@ def test_switch_off_restores_the_own_login(tmp_path, monkeypatch):
     old = main.make_session(f'oidc:{TEACHER_SUB}')
     me = client(main, recursos_session=old, edutictac_oidc='teacher-cookie').get('/api/auth/me').json()
     assert me['logged_in'] and me['sub'] == TEACHER_SUB and not me['central']
+
+
+@pytest.mark.parametrize('role, sub', [('alumno', 'pupil'), ('alumno', 'hash-sub-admin'), ('unknown', 'other'), (None, 'other')])
+def test_central_oidc_requires_an_explicit_staff_role(banc, monkeypatch, role, sub):
+    main, _ = banc
+    identity = {'kind': 'oidc', 'sub': sub}
+    if role is not None:
+        identity['role'] = role
+    monkeypatch.setattr(main.httpx, 'get', lambda *a, **kw: FakeResolve(identity))
+    c = client(main, edutictac_oidc='central-cookie')
+    me = c.get('/api/auth/me').json()
+    assert not me['logged_in'] and not me['admin'] and not me['sub']
+    assert c.get('/api/teacher/favorites').status_code == 401
+    assert c.get('/api/teacher/packages').status_code == 401
+    assert c.get('/api/admin/sources').status_code == 403
+
+
+@pytest.mark.parametrize('cookie', ['teacher-cookie', 'admin-cookie'])
+def test_central_staff_can_read_teacher_favorites(banc, cookie):
+    main, _ = banc
+    assert client(main, edutictac_oidc=cookie).get('/api/teacher/favorites').status_code == 200
