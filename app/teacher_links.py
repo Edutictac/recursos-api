@@ -90,7 +90,8 @@ class TeacherLinks:
             {
                 "id": r["id"],
                 "title": r["title"],
-                "url": r["url"],
+                # Una proposta encara sense revisar pot portar qualsevol text com a URL.
+                "url": r["url"] if _valid_link(r["url"] or "") else "",
                 "notes": r["notes"],
                 "area": r["area"],
                 "language": r["language"],

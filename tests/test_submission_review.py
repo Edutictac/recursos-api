@@ -69,3 +69,11 @@ def test_unsafe_url_is_not_approved(tmp_path, monkeypatch):
     admin = admin_client(main)
     assert admin.post(f"/api/admin/submissions/{key}", json={"decision": "approve"}).status_code == 422
     assert key in ids(anonymous)
+
+
+def test_public_list_omits_unsafe_urls(tmp_path, monkeypatch):
+    main = load_main(tmp_path, monkeypatch)
+    anonymous = client_for(main)
+    unsafe, safe = propose(anonymous, url="javascript:alert(1)"), propose(anonymous)
+    urls = {item["id"]: item["url"] for item in anonymous.get("/api/submissions").json()}
+    assert urls[unsafe] == "" and urls[safe] == "https://example.org/insectes"
