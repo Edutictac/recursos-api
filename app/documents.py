@@ -11,6 +11,7 @@ from secrets import compare_digest
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse
+from starlette.concurrency import run_in_threadpool
 
 from . import config
 from .models import Resource
@@ -61,7 +62,7 @@ class TeacherDocuments:
 
     async def upload_teacher_document(self, request: Request) -> dict:
         """Guarda un documento docente como recurso privado y descargable por enlace."""
-        teacher_id = self.sessions.require_teacher(request)
+        teacher_id = await run_in_threadpool(self.sessions.require_teacher, request)
         filename = _document_filename(request)
         extension = Path(filename).suffix.lower()
         if extension not in config.DOCUMENTS_ALLOWED_EXTENSIONS:

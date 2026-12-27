@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 import httpx
 from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel
+from starlette.concurrency import run_in_threadpool
 
 from .models import Resource
 from .packages import PROVIDER as PACKAGE_PROVIDER
@@ -130,7 +131,7 @@ class TeacherLinks:
 
     async def admin_submission_decision(self, sub_id: str, request: Request) -> dict:
         """Accepta una proposta (passa al catàleg com a recurs) o la rebutja (s'esborra)."""
-        self.sessions.require_admin(request)
+        await run_in_threadpool(self.sessions.require_admin, request)
         try:
             data = await request.json()
             if not isinstance(data, dict):

@@ -309,7 +309,7 @@ def admin_educrea_preview(key: str, request: Request) -> Response:
 
 @app.post("/api/admin/educrea/reviews/{key}")
 async def admin_educrea_decision(key: str, request: Request) -> dict:
-    sessions.require_admin(request)
+    await run_in_threadpool(sessions.require_admin, request)
     try:
         data = await request.json()
         if not isinstance(data, dict):

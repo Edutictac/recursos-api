@@ -363,7 +363,7 @@ class TeacherPackages:
 
         @router.post("/api/teacher/packages", status_code=201)
         async def create(request: Request):
-            uid = self.require_teacher(request)
+            uid = await run_in_threadpool(self.require_teacher, request)
             filename = Path(header(request, "X-Upload-Filename", 180)).name or "paquete"
             fields = self._metadata_fields(request)
             data = await self.read_body(request)
@@ -371,8 +371,8 @@ class TeacherPackages:
 
         @router.post("/api/teacher/packages/{package_id}/file")
         async def replace(package_id: str, request: Request):
-            uid = self.require_teacher(request)
-            _, admin = self.session(request)
+            uid = await run_in_threadpool(self.require_teacher, request)
+            _, admin = await run_in_threadpool(self.session, request)
             filename = Path(header(request, "X-Upload-Filename", 180)).name or "paquete"
             data = await self.read_body(request)
             return await run_in_threadpool(self.replace, uid, admin, package_id, filename, data)

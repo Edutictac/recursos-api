@@ -237,3 +237,43 @@ def test_central_lookup_does_not_block_the_event_loop(banc, monkeypatch):
     assert c.get('/api/preferences').status_code == 200
     assert c.post('/api/favorites/toggle', json={'game_key': 'x'}).status_code == 200
     assert on_loop == [False, False]
+
+
+@pytest.mark.parametrize('path, status', [
+    ('/api/teacher/packages', 400),
+    ('/api/teacher/packages/unknown/file', 400),
+    ('/api/teacher/documents', 400),
+    ('/api/admin/submissions/unknown', 404),
+    ('/api/admin/educrea/reviews/unknown', 422),
+])
+def test_staff_uploads_and_reviews_do_not_block_the_event_loop(banc, monkeypatch, path, status):
+    import asyncio
+
+    main, _ = banc
+    on_loop = []
+
+    def lookup(*args, **kwargs):
+        try:
+            asyncio.get_running_loop()
+            on_loop.append(True)
+        except RuntimeError:
+            on_loop.append(False)
+        return FakeResolve({'kind': 'oidc', 'sub': 'other', 'role': 'administrador'})
+
+    monkeypatch.setattr(main.httpx, 'get', lookup)
+    c = client(main, edutictac_oidc='admin-cookie')
+    response = c.post(path, content=b'{"decision": "reject"}' if '/admin/' in path else b'',
+                      headers={'X-Upload-Filename': 'fitxa.pdf'})
+    # La petició ha passat el control de rol i arriba a la validació de cada ruta.
+    assert response.status_code == status, response.text
+    assert on_loop and not any(on_loop)
+
+
+def test_staff_uploads_and_reviews_still_need_a_role(banc):
+    main, _ = banc
+    pupil = client(main, edutictac_id='pupil-cookie')
+    for path in ('/api/teacher/packages', '/api/teacher/packages/unknown/file', '/api/teacher/documents'):
+        assert pupil.post(path, content=b'x', headers={'X-Upload-Filename': 'fitxa.pdf'}).status_code == 401
+    teacher = client(main, edutictac_oidc='teacher-cookie')
+    for path in ('/api/admin/submissions/unknown', '/api/admin/educrea/reviews/unknown'):
+        assert teacher.post(path, json={'decision': 'reject'}).status_code == 403
