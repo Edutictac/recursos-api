@@ -4,7 +4,8 @@ from http.cookies import SimpleCookie
 from pathlib import Path
 from types import SimpleNamespace
 
-from fastapi import Response
+import pytest
+from fastapi import HTTPException, Response
 from fastapi.middleware.cors import CORSMiddleware
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -139,8 +140,8 @@ def test_student_login_creates_pseudonymous_session(tmp_path, monkeypatch):
     main = load_main(tmp_path, monkeypatch)
     calls = []
 
-    def fake_post(url, json, timeout):
-        calls.append({"url": url, "json": json, "timeout": timeout})
+    def fake_post(url, json, headers, timeout):
+        calls.append({"url": url, "json": json, "headers": headers, "timeout": timeout})
         return FakeIdResponse()
 
     monkeypatch.setattr(main.httpx, "post", fake_post)
@@ -156,6 +157,7 @@ def test_student_login_creates_pseudonymous_session(tmp_path, monkeypatch):
         {
             "url": "https://id-api.example.test/api/auth/student",
             "json": {"public_code": "k7p", "pin": "1234"},
+            "headers": {"X-Real-IP": "127.0.0.1"},
             "timeout": 10,
         }
     ]
@@ -166,6 +168,14 @@ def test_student_login_creates_pseudonymous_session(tmp_path, monkeypatch):
     parsed = main.parse_session(session_value)
     assert parsed["uid"] == "student:K7P:ident-1"
     assert parsed["admin"] is False
+
+
+def test_student_login_passes_on_the_attempt_limit(tmp_path, monkeypatch):
+    main = load_main(tmp_path, monkeypatch)
+    monkeypatch.setattr(main.httpx, "post", lambda *args, **kwargs: SimpleNamespace(status_code=429))
+    with pytest.raises(HTTPException) as error:
+        main.student_login(main.StudentLoginIn(public_code="k7p", pin="1234"), request(), Response())
+    assert error.value.status_code == 429
 
 
 def test_teacher_can_generate_student_batch(tmp_path, monkeypatch):

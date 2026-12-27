@@ -126,7 +126,9 @@ class StudentIdentities:
         data = self._call(
             "post", "/api/auth/student", "student login",
             json={"public_code": payload.public_code.strip(), "pin": payload.pin.strip()},
-            errors={401: "invalid student credentials"},
+            # Commons limita els intents per connexió: sense la IP, tot l'alumnat del Banc en compartiria una.
+            headers={"X-Real-IP": request.client.host if request.client else ""},
+            errors={401: "invalid student credentials", 429: "too many requests"},
         )
         identity = _expect(data, identity=dict)["identity"]
         if not identity.get("id") or not identity.get("public_code"):
