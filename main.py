@@ -20,7 +20,6 @@ Endpoints:
   POST /api/admin/resources/hide { game_key }
 """
 
-import hmac
 import logging
 import os
 import sqlite3
@@ -48,6 +47,7 @@ from app.session import Sessions
 from app.student_identities import StudentIdentities
 from app.teacher_links import TeacherLinks
 from app.thumbnails import Thumbnails
+from app.tokens import same_token
 
 DB_PATH = os.environ.get("RECURSOS_DB", "/var/lib/recursos-api/recursos.db")
 SESSION_SECRET = os.environ.get("RECURSOS_SECRET", "")
@@ -191,7 +191,7 @@ async def import_catalog_endpoint(request: Request) -> dict:
     """Ingesta del catálogo federado que Commons descarga y verifica por hash."""
     supplied = request.headers.get("Authorization", "")
     expected = f"Bearer {RESOURCES_IMPORT_TOKEN}" if RESOURCES_IMPORT_TOKEN else ""
-    if not expected or not hmac.compare_digest(supplied, expected):
+    if not same_token(supplied, expected):
         raise HTTPException(status_code=401, detail="invalid import token")
     try:
         body = await request.json()
@@ -206,7 +206,7 @@ async def export_catalog_endpoint(request: Request) -> dict:
     """Endpoint interno para regenerar games.json/games-home.json tras un import."""
     supplied = request.headers.get("Authorization", "")
     expected = f"Bearer {RESOURCES_IMPORT_TOKEN}" if RESOURCES_IMPORT_TOKEN else ""
-    if not expected or not hmac.compare_digest(supplied, expected):
+    if not same_token(supplied, expected):
         raise HTTPException(status_code=401, detail="invalid import token")
     if not EXPORT_CATALOG_DIR:
         raise HTTPException(status_code=503, detail="export-catalog is not configured")

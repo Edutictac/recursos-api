@@ -7,7 +7,6 @@ import urllib.parse
 from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
-from secrets import compare_digest
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse
@@ -15,6 +14,7 @@ from fastapi.responses import FileResponse
 from . import config
 from .models import Resource
 from .session import Sessions
+from .tokens import same_token
 
 
 def _document_filename(request: Request) -> str:
@@ -34,7 +34,7 @@ def _valid_document_proxy(request: Request) -> bool:
     expected = config.EDUTICTAC_ID_APP_TOKEN
     authorization = request.headers.get("Authorization", "")
     token = authorization[7:].strip() if authorization.lower().startswith("bearer ") else ""
-    return bool(expected and token and compare_digest(token, expected))
+    return same_token(token, expected)
 
 
 class TeacherDocuments:
