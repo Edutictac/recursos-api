@@ -5,12 +5,12 @@ import sqlite3
 import urllib.parse
 from collections.abc import Callable
 from datetime import datetime, timezone
-from secrets import compare_digest
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
 from . import config
+from .tokens import same_token
 
 PLAY_PROVIDER = "edutictac-play"
 PLAY_TYPES = {"multiple-choice", "true-false", "memory", "matching", "classify", "ordering",
@@ -52,7 +52,7 @@ def _require_play_ingest(request: Request) -> None:
         raise HTTPException(status_code=503, detail="Play integration is not configured")
     authorization = request.headers.get("Authorization", "")
     token = authorization[7:].strip() if authorization.lower().startswith("bearer ") else ""
-    if not token or not compare_digest(token, expected):
+    if not same_token(token, expected):
         raise HTTPException(status_code=401, detail="Play integration authentication required")
 
 

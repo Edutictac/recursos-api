@@ -7,7 +7,6 @@ import urllib.parse
 from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
-from secrets import compare_digest
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse
@@ -16,6 +15,7 @@ from starlette.concurrency import run_in_threadpool
 from . import config
 from .models import Resource
 from .session import Sessions
+from .tokens import same_token
 
 
 def _document_filename(request: Request) -> str:
@@ -35,7 +35,7 @@ def _valid_document_proxy(request: Request) -> bool:
     expected = config.EDUTICTAC_ID_APP_TOKEN
     authorization = request.headers.get("Authorization", "")
     token = authorization[7:].strip() if authorization.lower().startswith("bearer ") else ""
-    return bool(expected and token and compare_digest(token, expected))
+    return same_token(token, expected)
 
 
 def hide_private_keys(preferences: dict) -> dict:
@@ -57,6 +57,7 @@ class TeacherDocuments:
     def router(self) -> APIRouter:
         router = APIRouter()
         router.add_api_route("/api/teacher/documents", self.upload_teacher_document, methods=["POST"], status_code=201)
+        router.add_api_route("/api/internal/documents/{document_id}", self.teacher_document_owner, methods=["GET"])
         router.add_api_route("/api/documents/{document_id}/download", self.download_teacher_document, methods=["GET"])
         return router
 
@@ -132,6 +133,20 @@ class TeacherDocuments:
                 ("teacher-upload", external_id),
             ).fetchone()
         return Resource.from_row(saved).to_dict()
+
+    def teacher_document_owner(self, document_id: str, request: Request) -> dict:
+        """Diu a Commons de qui és un document, perquè només el puga assignar qui l'ha pujat."""
+        if not _valid_document_proxy(request):
+            raise HTTPException(status_code=401, detail="autenticación requerida")
+        with self.get_conn() as conn:
+            row = conn.execute(
+                "SELECT metadata_json FROM resources WHERE provider = 'teacher-upload' AND external_id = ? AND active = 1",
+                (f"teacher-upload:{document_id}",),
+            ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="documento no encontrado")
+        metadata = json.loads(row["metadata_json"] or "{}")
+        return {"id": document_id, "owner_uid": metadata.get("owner_uid", "")}
 
     def download_teacher_document(self, document_id: str, request: Request) -> FileResponse:
         with self.get_conn() as conn:
